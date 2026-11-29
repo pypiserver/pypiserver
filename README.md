@@ -60,10 +60,13 @@ Table of Contents
       - [Upload with setuptools](#upload-with-setuptools)
       - [Upload with twine](#upload-with-twine)
   - [Using the Docker Image](#using-the-docker-image)
+      - [Passing Arguments via Dockerfile CMD or ENTRYPOINT](#passing-arguments-via-dockerfile-cmd-or-entrypoint)
   - [Alternative Installation Methods](#alternative-installation-methods)
     - [Installing the Very Latest Version](#installing-the-very-latest-version)
   - [Recipes](#recipes)
-    - [Managing the Package Directory](#managing-the-package-directory)
+    - [Package Directory Administration](#package-directory-administration)
+      - [Updating Packages in the Package Directory](#updating-packages-in-the-package-directory)
+      - [Removing Packages through API](#removing-packages-through-api)
     - [Serving Thousands of Packages](#serving-thousands-of-packages)
     - [Managing Automated Startup](#managing-automated-startup)
       - [Running As a systemd Service](#running-as-a-systemd-service)
@@ -508,38 +511,6 @@ To avoid storing you passwords on disk, in clear text, you may either:
   twine upload -r local --sign -identity user_name ./foo-1.zip
   ```
 
-#### Removing Packages Remotely
-
-Besides uploads, **pypiserver** accepts a **remove_pkg** action, which deletes
-every file of a given release (e.g. both the sdist and the wheels of
-**foo 1.0**) from the package directory. It is not exposed through *twine*
-or *pip*, so use any HTTP client, like **curl**:
-
-```shell
-curl -u user_name:password \
-  --form ":action=remove_pkg" \
-  --form "name=foo" \
-  --form "version=1.0" \
-  http://localhost:8080/
-```
-
-- The **name** is matched in its normalized form
-  ([PEP 503](https://peps.python.org/pep-0503/#normalized-names)),
-  so **Foo_Bar** matches **foo-bar**;
-  the **version** must match exactly.
-- The request fails with **400** if **name** or **version** is missing,
-  and with **404** if no such release exists.
-- Removal is authenticated like uploads, i.e. it is governed
-  by the **update** action of the **-a** option (see **pypi-server run -h**);
-  password-protect it as advised above.
-
-All the actions are sent as a form **POST** to the server's root URL, in
-the **:action** field. Besides **remove_pkg** and **file_upload** (used by
-*twine* and *setuptools*), **doc_upload** is accepted only to validate the
-uploaded documentation archive, which is not stored, while **verify** and
-**submit** (from the legacy *register* command) are accepted and ignored.
-Any other value is rejected with **400**.
-
 ## Using the Docker Image
 
 Starting with version 1.2.5, official Docker images will be built for each
@@ -644,7 +615,14 @@ pip install git+git://github.com/pypiserver/pypiserver.git
 
 ## Recipes
 
-### Managing the Package Directory
+### Package Directory Administration
+
+> [!NOTE]
+>
+> **pypi-server** supports two adminstrative operations:
+> to *update* and *remove* packages in its local directory.
+
+#### Updating Packages in the Package Directory
 
 The **pypi-server** command has the **update** command that searches for updates of
 available packages. It scans the package directory for available
@@ -681,6 +659,37 @@ to have *pip* installed for that to work however.
 Specifying an additional **-u** option will also allow alpha, beta and
 release candidates to be downloaded. Without this option these
 releases won't be considered.
+
+#### Removing Packages through API
+
+> [!WARNING]
+>
+> This operation completely removes the files from the package directory.
+> In that it deviates from the yanking approach recommended in [`PEP 592`](https://peps.python.org/pep-0592/).
+> **Use with caution.**
+
+Besides uploads, **pypiserver** accepts a **remove_pkg** action, which deletes
+every file of a given release (e.g. both the sdist and the wheels of
+**foo 1.0**) from the package directory. It is not exposed through *twine*
+or *pip*, so use any HTTP client, like **curl**:
+
+```shell
+curl -u user_name:password \
+  --form ":action=remove_pkg" \
+  --form "name=foo" \
+  --form "version=1.0" \
+  http://localhost:8080/
+```
+
+- The **name** is matched in its normalized form
+  ([PEP 503](https://peps.python.org/pep-0503/#normalized-names)),
+  so **Foo_Bar** matches **foo-bar**;
+  the **version** must match exactly.
+- The request fails with **400** if **name** or **version** is missing,
+  and with **404** if no such release exists.
+- Removal is authenticated like uploads, i.e. it is governed
+  by the **update** action of the **-a** option (see **pypi-server run -h**);
+  password-protect it as advised above.
 
 ### Serving Thousands of Packages
 
