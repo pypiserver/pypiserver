@@ -60,7 +60,7 @@ Table of Contents
       - [Upload with setuptools](#upload-with-setuptools)
       - [Upload with twine](#upload-with-twine)
   - [Using the Docker Image](#using-the-docker-image)
-      - [Passing Arguments via Dockerfile CMD or ENTRYPOINT](#passing-arguments-via-dockerfile-cmd-or-entrypoint)
+    - [Passing Arguments via Dockerfile CMD or ENTRYPOINT](#passing-arguments-via-dockerfile-cmd-or-entrypoint)
   - [Alternative Installation Methods](#alternative-installation-methods)
     - [Installing the Very Latest Version](#installing-the-very-latest-version)
   - [Recipes](#recipes)
@@ -561,7 +561,7 @@ You can also specify **pypiserver** to run as a Docker service using a
 composefile. An example composefile is provided as
 [`docker-compose.yaml`](./docker-compose.yml)
 
-#### Passing Arguments via Dockerfile CMD or ENTRYPOINT
+### Passing Arguments via Dockerfile CMD or ENTRYPOINT
 
 When wrapping **pypiserver** in your own image, pass each option and its value
 as **separate elements** of the CMD or ENTRYPOINT array. Docker treats every
