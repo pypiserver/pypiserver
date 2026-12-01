@@ -4,6 +4,13 @@ Changelog
 3.0.0 (tbd)
 -----------
 
+2.4.4rc12-01-2026 (__rc__)
+--------------------------
+
+- 066bc8b chore(docs): restructure README contents (#757)
+- 934257e docs: document the remove_pkg action and other update actions (#744)
+- 70648db chore: replace unused `rt` (release tag) action with simple manual wrapper (#743)
+
 2.4.3 (2026-11-08)
 --------------------------
 
