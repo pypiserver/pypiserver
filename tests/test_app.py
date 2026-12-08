@@ -1,9 +1,11 @@
 #! /usr/bin/env py.test
 
 # Builtin imports
+import io
 import os
 import pathlib
 import xmlrpc.client as xmlrpclib
+import zipfile
 from html import unescape
 from urllib.parse import urlparse
 
@@ -728,6 +730,107 @@ def test_rpc_rejects_unsafe_or_invalid_xml(testapp, payload):
         expect_errors=True,
     )
     assert resp.status_int == 400
+
+
+def _live_app_globals(testapp):
+    """Globals of the ``_app`` module behind testapp.
+
+    Each app() call imports a fresh ``_app``, so patching the module imported
+    here wouldn't reach the running app.
+    """
+    for route in testapp.app.routes:
+        if route.rule == "/RPC2":
+            return route.get_undecorated_callback().__globals__
+    raise AssertionError("no /RPC2 route")
+
+
+def test_rpc_rejects_oversized_body(testapp, search_xml, monkeypatch):
+    """Bodies over the limit get a 413 before any XML parsing (#763)."""
+    monkeypatch.setitem(
+        _live_app_globals(testapp), "RPC_MAX_BODY_SIZE", len(search_xml)
+    )
+    resp = testapp.post("/RPC2", search_xml)
+    assert resp.status_int == 200
+
+    resp = testapp.post("/RPC2", search_xml + " ", expect_errors=True)
+    assert resp.status_int == 413
+
+
+def test_rpc_rejects_oversized_chunked_body(testapp, search_xml, monkeypatch):
+    """The limit still applies to a chunked body with no Content-Length."""
+    monkeypatch.setitem(
+        _live_app_globals(testapp), "RPC_MAX_BODY_SIZE", len(search_xml)
+    )
+    payload = (search_xml + " ").encode()
+    chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(payload), payload)
+    request = webtest.TestRequest.blank("/RPC2", method="POST", body=chunked)
+    del request.headers["Content-Length"]
+    request.headers["Transfer-Encoding"] = "chunked"
+    resp = testapp.do_request(request, status="*", expect_errors=True)
+    assert resp.status_int == 413
+
+
+def _zip_bytes(names):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in names:
+            zf.writestr(name, "<html></html>")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "content, status",
+    [
+        (_zip_bytes(["index.html", "page.html"]), 200),
+        (_zip_bytes(["page.html"]), 400),
+        (b"not a zip", 400),
+    ],
+)
+def test_doc_upload(testapp, content, status):
+    resp = testapp.post(
+        "/",
+        params={":action": "doc_upload"},
+        upload_files=[("content", "docs.zip", content)],
+        expect_errors=True,
+    )
+    assert resp.status_int == status
+
+
+def test_doc_upload_does_not_read_whole_file(testapp, monkeypatch):
+    """The zip check reads the upload in place, not all at once (#762)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("index.html", "<html></html>")
+        zf.writestr("big.bin", os.urandom(1024 * 1024))
+    content = buf.getvalue()
+
+    bytes_read = []
+
+    class CountingReader:
+        def __init__(self, file):
+            self._file = file
+
+        def read(self, *args):
+            data = self._file.read(*args)
+            bytes_read.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._file, name)
+
+    real_init = bottle_wrapper.FileUpload.__init__
+
+    def counting_init(self, fileobj, *args, **kwargs):
+        real_init(self, CountingReader(fileobj), *args, **kwargs)
+
+    monkeypatch.setattr(bottle_wrapper.FileUpload, "__init__", counting_init)
+    resp = testapp.post(
+        "/",
+        params={":action": "doc_upload"},
+        upload_files=[("content", "docs.zip", content)],
+    )
+    assert resp.status_int == 200
+    assert sum(bytes_read) < len(content) // 10
 
 
 class TestRemovePkg:
