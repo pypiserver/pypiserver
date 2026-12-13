@@ -856,6 +856,50 @@ class TestRemovePkg:
         assert resp.status == "400 Bad Request"
         assert msg in unescape(resp.text)
 
+    @pytest.mark.parametrize(
+        "headers",
+        (
+            {"Origin": "https://evil.example"},
+            {"Referer": "https://evil.example/form"},
+            {"Sec-Fetch-Site": "cross-site"},
+            {"Sec-Fetch-Site": "same-site"},
+        ),
+    )
+    def test_remove_pkg_rejects_cross_site_request(
+        self, root, testapp, headers
+    ):
+        """Cross-site browser requests must not remove packages (#761)."""
+        root.join("test-1.0.tar.gz").write("")
+        resp = testapp.post(
+            "/",
+            params={
+                ":action": "remove_pkg",
+                "name": "test",
+                "version": "1.0",
+            },
+            headers=headers,
+            expect_errors=True,
+        )
+        assert resp.status_int == 403
+        assert len(os.listdir(str(root))) == 1
+
+    def test_remove_pkg_allows_same_origin_request(self, root, testapp):
+        """Same-origin browser requests can still remove packages."""
+        root.join("test-1.0.tar.gz").write("")
+        testapp.post(
+            "/",
+            params={
+                ":action": "remove_pkg",
+                "name": "test",
+                "version": "1.0",
+            },
+            headers={
+                "Origin": "http://localhost:80",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        assert len(os.listdir(str(root))) == 0
+
     def test_remove_pkg_notFound(self, root, testapp):
         resp = testapp.post(
             "/",
