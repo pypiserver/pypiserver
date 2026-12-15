@@ -1,26 +1,29 @@
+from __future__ import annotations
+
 #
 # The cache implementation is only used when the watchdog package
 # is installed
 #
-
+import os
 import threading
 import typing as t
-from os.path import dirname
+from os.path import dirname, realpath
 from pathlib import Path
 
 try:
     from watchdog.observers import Observer
-    from watchdog.observers.polling import PollingObserver
+    from watchdog.observers.api import BaseObserver
+    from watchdog.observers.polling import PollingEmitter
 
     ENABLE_CACHING = True
 
 except ImportError:
-    Observer = None
-    PollingObserver = None
-
     ENABLE_CACHING = False
 
 if t.TYPE_CHECKING:
+    from watchdog.events import FileSystemEvent, FileSystemEventHandler
+    from watchdog.observers.api import EventQueue, ObservedWatch
+
     from pypiserver.core import PkgFile
 
 
@@ -48,23 +51,24 @@ class CacheManager:
             )
 
         self.follow_links = follow_links
-        observer_cls = PollingObserver if follow_links else Observer
-        assert observer_cls is not None
-        self.observer = observer_cls()
+        if follow_links:
+            self.observer = BaseObserver(_polling_emitter)  # type: ignore[arg-type]
+        else:
+            self.observer = Observer()
 
         # Cache for listdir output
-        self.listdir_cache = {}
+        self.listdir_cache: dict[str, list[PkgFile]] = {}
 
         # Cache for hashes: two-level dictionary
         # -> key: hash_algo, value: dict
         #    -> key: file path, value: hash
         # We assume that the hash_algo value will never be erased
-        self.digest_cache = {}
+        self.digest_cache: dict[str, dict[str, str]] = {}
 
         self.observer.start()
 
         # Directories being watched
-        self.watched = set()
+        self.watched: set[str] = set()
 
         self.watch_lock = threading.Lock()
         self.digest_lock = threading.Lock()
@@ -113,13 +117,42 @@ class CacheManager:
             cache[fpath] = v
             return v
 
-    def _watch(self, root: str):
+    def _watch(self, root: str) -> None:
+        handler = t.cast("FileSystemEventHandler", _EventHandler(self, root))
+        self.observer.schedule(handler, root, recursive=True)
         self.watched.add(root)
-        self.observer.schedule(_EventHandler(self, root), root, recursive=True)
 
-    def invalidate_root_cache(self, root: t.Union[Path, str]):
+    def invalidate_root_cache(self, root: t.Union[Path, str]) -> None:
         with self.listdir_lock:
             self.listdir_cache.pop(str(root), None)
+
+
+def _polling_emitter(
+    event_queue: EventQueue,
+    watch: ObservedWatch,
+    *,
+    timeout: float,
+    event_filter: list[type[FileSystemEvent]] | None = None,
+) -> PollingEmitter:
+    seen_dirs: set[str] = set()
+
+    def scan(path: str | None) -> t.Iterator[os.DirEntry[str]]:
+        if path == watch.path:
+            seen_dirs.clear()
+        target = realpath(path or os.curdir)
+        if target in seen_dirs:
+            return
+        seen_dirs.add(target)
+        with os.scandir(path) as entries:
+            yield from entries
+
+    return PollingEmitter(
+        event_queue,
+        watch,
+        timeout=timeout,
+        event_filter=event_filter,
+        listdir=scan,
+    )
 
 
 class _EventHandler:
@@ -127,12 +160,13 @@ class _EventHandler:
         self.cache = cache
         self.root = root
 
-    def dispatch(self, event):
+    def dispatch(self, event: FileSystemEvent) -> None:
         """Called by watchdog observer"""
         cache = self.cache
 
-        # Don't care about directory events
-        if event.is_directory:
+        if event.is_directory and (
+            not cache.follow_links or event.event_type == "modified"
+        ):
             return
 
         # Lazy: just invalidate the whole cache
@@ -141,13 +175,14 @@ class _EventHandler:
         # Digests are more expensive: invalidate specific paths
         paths = []
 
+        paths.append(os.fsdecode(event.src_path))
         if event.event_type == "moved":
-            paths.append(event.src_path)
-            paths.append(event.dest_path)
-        else:
-            paths.append(event.src_path)
+            paths.append(os.fsdecode(event.dest_path))
 
         with cache.digest_lock:
-            for _, subcache in cache.digest_cache.items():
-                for path in paths:
-                    subcache.pop(path, None)
+            for subcache in cache.digest_cache.values():
+                if cache.follow_links:
+                    subcache.clear()
+                else:
+                    for path in paths:
+                        subcache.pop(path, None)

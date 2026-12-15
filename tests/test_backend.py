@@ -1,5 +1,5 @@
-import os
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -120,23 +120,50 @@ def test_caching_backend_follow_links_option(tmp_path):
     )
     try:
         assert len(list(backend.get_all_packages())) == 1
+
+        (target / "another-package-1.0.zip").touch()
+        deadline = time.monotonic() + 5
+        packages = list(backend.get_all_packages())
+        while len(packages) != 2 and time.monotonic() < deadline:
+            time.sleep(0.05)
+            packages = list(backend.get_all_packages())
+        assert len(packages) == 2
     finally:
         backend.cache_manager.observer.stop()
         backend.cache_manager.observer.join()
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink privileges")
+def test_follow_links_keeps_package_under_real_directory(tmp_path):
+    (tmp_path / "links").mkdir()
+    (tmp_path / "packages").mkdir()
+    (tmp_path / "packages" / "example-1.0.zip").touch()
+    (tmp_path / "links" / "alias").symlink_to(
+        tmp_path / "packages", target_is_directory=True
+    )
+
+    assert [pkg.relfn for pkg in listdir(tmp_path, follow_links=True)] == [
+        str(Path("packages", "example-1.0.zip"))
+    ]
+
+
 @pytest.mark.parametrize("follow_links", [False, True])
-def test_cache_manager_observer_matches_follow_links(follow_links):
+def test_cache_manager_observer_matches_follow_links(follow_links, tmp_path):
     pytest.importorskip("watchdog")
     from watchdog.observers import Observer
-    from watchdog.observers.polling import PollingObserver
+    from watchdog.observers.polling import PollingEmitter
 
     from pypiserver.cache import CacheManager
 
     cache = CacheManager(follow_links=follow_links)
     try:
-        expected = PollingObserver if follow_links else Observer
-        assert isinstance(cache.observer, expected)
+        if follow_links:
+            cache._watch(str(tmp_path))
+            assert isinstance(
+                next(iter(cache.observer.emitters)), PollingEmitter
+            )
+        else:
+            assert isinstance(cache.observer, Observer)
     finally:
         cache.observer.stop()
         cache.observer.join()

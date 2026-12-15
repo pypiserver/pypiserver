@@ -192,7 +192,8 @@ class CachingFileBackend(SimpleFileBackend):
 
     def remove_package(self, pkg: PkgFile) -> None:
         super().remove_package(pkg)
-        self.cache_manager.invalidate_root_cache(pkg.root)
+        if pkg.root is not None:
+            self.cache_manager.invalidate_root_cache(pkg.root)
 
     def get_all_packages(self) -> t.Iterable[PkgFile]:
         return itertools.chain.from_iterable(
@@ -232,7 +233,8 @@ def all_listed_files(
 ) -> t.Iterator[Path]:
     seen_dirs: t.Set[str] = set()
     if follow_links:
-        seen_dirs.add(os.path.realpath(root))
+        real_root = Path(os.path.realpath(root))
+        seen_dirs.add(str(real_root))
 
     for dirpath, dirnames, filenames in os.walk(root, followlinks=follow_links):
         kept_dirs = []
@@ -243,6 +245,16 @@ def all_listed_files(
                 real_dir = os.path.realpath(os.path.join(dirpath, dirname))
                 if real_dir in seen_dirs:
                     continue
+                canonical_dir = Path(real_dir)
+                if canonical_dir.is_relative_to(real_root):
+                    relative_dir = canonical_dir.relative_to(real_root)
+                    if (Path(dirpath) / dirname).relative_to(
+                        root
+                    ) != relative_dir and all(
+                        is_listed_path(Path(part))
+                        for part in relative_dir.parts
+                    ):
+                        continue
                 seen_dirs.add(real_dir)
             kept_dirs.append(dirname)
         dirnames[:] = kept_dirs
