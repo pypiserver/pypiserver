@@ -134,6 +134,25 @@ def test_caching_backend_follow_links_option(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="symlink privileges")
+def test_caching_backend_follow_links_does_not_loop_on_cycles(tmp_path):
+    pytest.importorskip("watchdog")
+    root = tmp_path / "root"
+    sub = root / "a"
+    sub.mkdir(parents=True)
+    (sub / "package-1.0.zip").touch()
+    (sub / "up").symlink_to(root, target_is_directory=True)
+
+    backend = CachingFileBackend(
+        Config.default_with_overrides(roots=[root], follow_links=True)
+    )
+    try:
+        assert len(list(backend.get_all_packages())) == 1
+    finally:
+        backend.cache_manager.observer.stop()
+        backend.cache_manager.observer.join()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="symlink privileges")
 def test_follow_links_keeps_package_under_real_directory(tmp_path):
     (tmp_path / "links").mkdir()
     (tmp_path / "packages").mkdir()
