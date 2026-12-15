@@ -153,12 +153,13 @@ class SimpleFileBackend(Backend):
         return itertools.chain.from_iterable(listdir(r) for r in self.roots)
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
-        package_path = self.roots[0].joinpath(filename)
+        root = self.roots[0]
+        package_path = root / filename
         write_file(stream, package_path)
-        upload_times = load_upload_times(self.roots[0])
-        upload_time_key = normalize_upload_time_key(self.roots[0], package_path)
-        upload_times[upload_time_key] = datetime.now(timezone.utc)
-        save_upload_times(self.roots[0], upload_times)
+        upload_times = load_upload_times(root)
+        key = normalize_upload_time_key(root, package_path)
+        upload_times[key] = datetime.now(timezone.utc)
+        save_upload_times(root, upload_times)
 
     def remove_package(self, pkg: PkgFile) -> None:
         if pkg.fn is not None:
@@ -166,8 +167,7 @@ class SimpleFileBackend(Backend):
                 os.remove(pkg.fn)
             except FileNotFoundError:
                 log.warning(
-                    "Tried to remove %s, but it is already gone",
-                    pkg.fn,
+                    "Tried to remove %s, but it is already gone", pkg.fn
                 )
             except OSError:
                 log.exception("Unexpected error removing package: %s", pkg.fn)
@@ -176,10 +176,10 @@ class SimpleFileBackend(Backend):
         if pkg.root is None or pkg.relfn is None:
             return
 
-        upload_root = Path(pkg.root)
-        upload_times = load_upload_times(upload_root)
+        root = Path(pkg.root)
+        upload_times = load_upload_times(root)
         if upload_times.pop(pkg.relfn, None) is not None:
-            save_upload_times(upload_root, upload_times)
+            save_upload_times(root, upload_times)
 
     def exists(self, filename: str) -> bool:
         return any(
@@ -217,9 +217,7 @@ class CachingFileBackend(SimpleFileBackend):
         if self.hash_algo is None or pkg.fn is None:
             return None
         return self.cache_manager.digest_file(
-            pkg.fn,
-            self.hash_algo,
-            digest_file,
+            pkg.fn, self.hash_algo, digest_file
         )
 
 
@@ -240,8 +238,7 @@ def write_file(fh: t.BinaryIO, destination: PathLike) -> None:
 def listdir(root: Path) -> t.Iterator[PkgFile]:
     root = root.resolve()
     files = all_listed_files(root)
-    upload_times = load_upload_times(root)
-    yield from valid_packages(root, files, upload_times)
+    yield from valid_packages(root, files)
 
 
 def all_listed_files(root: Path) -> t.Iterator[Path]:
@@ -257,11 +254,8 @@ def all_listed_files(root: Path) -> t.Iterator[Path]:
                 yield filepath
 
 
-def valid_packages(
-    root: Path,
-    files: t.Iterable[Path],
-    upload_times: dict[str, datetime],
-) -> t.Iterator[PkgFile]:
+def valid_packages(root: Path, files: t.Iterable[Path]) -> t.Iterator[PkgFile]:
+    upload_times = load_upload_times(root)
     for file in files:
         res = guess_pkgname_and_version(str(file.name))
         if res is not None:
@@ -310,9 +304,7 @@ PkgFunc = t.TypeVar("PkgFunc", bound=t.Callable[..., t.Iterable[PkgFile]])
 def with_digester(func: PkgFunc) -> PkgFunc:
     @functools.wraps(func)
     def add_digester_method(
-        self: "BackendProxy",
-        *args: t.Any,
-        **kwargs: t.Any,
+        self: "BackendProxy", *args: t.Any, **kwargs: t.Any
     ) -> t.Iterable[PkgFile]:
         packages = func(self, *args, **kwargs)
         for package in packages:

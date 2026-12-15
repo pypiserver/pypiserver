@@ -1,24 +1,20 @@
 import io
-import typing as t
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
-from pypiserver.backend import (
-    SimpleFileBackend,
-    listdir,
-)
-from pypiserver.config import _ConfigCommon
+from pypiserver.backend import listdir
+from pypiserver.config import Config
 from pypiserver.upload_time import SIDECAR_NAME, load_upload_times
 
 
 def create_path(root: Path, path: Path):
     if path.is_absolute():
-        msg = "Only test using relative paths to prevent leaking outside "
-        msg += "test environment"
-        raise ValueError(msg)
+        raise ValueError(
+            "Only test using relative paths"
+            " to prevent leaking outside test environment"
+        )
     fullpath = root / path
     if not fullpath.parent.exists():
         fullpath.parent.mkdir(parents=True)
@@ -50,26 +46,24 @@ def test_listdir_doesnt_generate_pkgfile_for_invalid_file(tmp_path, path_name):
     assert not list(listdir(tmp_path))
 
 
-def make_backend_config(root: Path):
-    return t.cast(_ConfigCommon, SimpleNamespace(hash_algo=None, roots=[root]))
+@pytest.fixture
+def backend(tmp_path):
+    return Config.default_with_overrides(
+        roots=[tmp_path], backend_arg="simple-dir", hash_algo=None
+    ).backend
 
 
-def test_simple_backend_add_package_persists_upload_time_metadata(tmp_path):
-    backend = SimpleFileBackend(make_backend_config(tmp_path))
-
+def test_add_package_persists_upload_time(tmp_path, backend):
+    before = datetime.now(timezone.utc)
     backend.add_package("demo-1.0.tar.gz", io.BytesIO(b"payload"))
 
     assert (tmp_path / "demo-1.0.tar.gz").read_bytes() == b"payload"
     metadata = load_upload_times(tmp_path)
     assert set(metadata) == {"demo-1.0.tar.gz"}
-    delta = metadata["demo-1.0.tar.gz"] - datetime.now(timezone.utc)
-    age_seconds = delta.total_seconds()
-    assert abs(age_seconds) < 2
+    assert before <= metadata["demo-1.0.tar.gz"] <= datetime.now(timezone.utc)
 
 
-def test_simple_backend_remove_package_updates_upload_time_metadata(tmp_path):
-    backend = SimpleFileBackend(make_backend_config(tmp_path))
-
+def test_remove_package_updates_upload_times(tmp_path, backend):
     backend.add_package("demo-1.0.tar.gz", io.BytesIO(b"demo"))
     backend.add_package("other-2.0.tar.gz", io.BytesIO(b"other"))
 

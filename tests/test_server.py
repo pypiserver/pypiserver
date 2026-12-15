@@ -15,9 +15,9 @@ The tests below are using 3 ways to startup pypi-servers:
 import contextlib
 import json
 import os
-import re
 import shutil
 import socket
+import re
 import sys
 import time
 import typing as t
@@ -30,6 +30,8 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 
 import pytest
+
+from pypiserver.upload_time import SIDECAR_NAME
 
 # ######################################################################
 # Fixtures & Helper Functions
@@ -48,13 +50,11 @@ def reserve_port() -> int:
 
 
 @contextlib.contextmanager
-def run_server(
-    root,
-    authed: bool | t.Literal["partial"] = False,
-    other_cli="",
-):
+def run_server(root, authed=False, other_cli=""):
     """Run a server, optionally with partial auth enabled."""
-    htpasswd = CURRENT_PATH.joinpath("../fixtures/htpasswd.a.a").expanduser().resolve()
+    htpasswd = (
+        CURRENT_PATH.joinpath("../fixtures/htpasswd.a.a").expanduser().resolve()
+    )
     pswd_opt_choices = {
         True: f"-P {htpasswd} -a update,download",
         False: "-P. -a.",
@@ -62,8 +62,6 @@ def run_server(
     }
     pswd_opts = pswd_opt_choices[authed]
 
-    proc = None
-    srv = None
     for _ in range(5):
         port = reserve_port()
         cmd = (
@@ -75,19 +73,13 @@ def run_server(
         srv = Srv(port, root)
         try:
             wait_until_ready(srv)
-            if proc.poll() is None:
-                break
         except TimeoutError:
-            pass
-        finally:
-            if proc.poll() is not None:
-                proc.wait()
-                proc = None
+            _kill_proc(proc)
+            continue
+        if proc.poll() is None:
+            break
     else:
         raise TimeoutError("Failed to start test pypiserver")
-
-    assert proc is not None
-    assert srv is not None
 
     try:
         yield srv
@@ -175,7 +167,10 @@ def wheel_file(project, tmp_path_factory):
     if re.match(r"^3\.7", sys.version):
         assert run_setup_py(project, f"bdist_wheel -d {distdir}") == 0
     else:
-        assert run_py_build(project, f"--wheel --no-isolation --outdir {distdir}") == 0
+        assert (
+            run_py_build(project, f"--wheel --no-isolation --outdir {distdir}")
+            == 0
+        )
     wheels = list(distdir.glob("centodeps*.whl"))
     assert len(wheels) > 0
     return wheels[0]
@@ -249,7 +244,10 @@ def pip_download(
 
 
 def _run_pip(cmd: str) -> int:
-    ncmd = f"pip --no-cache-dir --disable-pip-version-check --retries 0 --timeout 5 --no-input {cmd}"
+    ncmd = (
+        "pip --no-cache-dir --disable-pip-version-check "
+        f"--retries 0 --timeout 5 --no-input {cmd}"
+    )
     print(f"PIP: {ncmd}")
     proc = Popen(split(ncmd))
     proc.communicate()
@@ -304,11 +302,7 @@ def authed_pypirc(authed_server):
         yield path
 
 
-def run_twine(
-    command: str,
-    package: str | Path,
-    conf: str | Path,
-) -> None:
+def run_twine(command: str, package: str | Path, conf: str | Path) -> None:
     run(
         [
             "twine",
@@ -351,7 +345,12 @@ def test_pip_install_authed_fails(authed_server, pipdir):
 
 
 def test_pip_install_authed_succeeds(authed_server, hosted_wheel_file, pipdir):
-    assert pip_download("centodeps", authed_server.port, pipdir, user="a", pswd="a") == 0
+    assert (
+        pip_download(
+            "centodeps", authed_server.port, pipdir, user="a", pswd="a"
+        )
+        == 0
+    )
     assert pipdir.joinpath(hosted_wheel_file.name).is_file()
 
 
@@ -367,19 +366,14 @@ def test_partial_authed_open_download(partial_authed_server):
 def test_hash_algos(server_root, pipdir, hash_algo):
     """Test twine upload with no authentication"""
     with run_server(
-        server_root,
-        other_cli="--hash-algo {}".format(hash_algo),
+        server_root, other_cli="--hash-algo {}".format(hash_algo)
     ) as srv:
         assert pip_download("centodeps", srv.port, pipdir) == 0
 
 
 @pytest.mark.parametrize(["server_fixture", "pypirc_fixture"], all_servers)
 def test_twine_upload(
-    server_fixture,
-    pypirc_fixture,
-    server_root,
-    wheel_file,
-    request,
+    server_fixture, pypirc_fixture, server_root, wheel_file, request
 ):
     """Test twine upload with no authentication"""
     assert len(list(server_root.iterdir())) == 0
@@ -388,13 +382,11 @@ def test_twine_upload(
 
     run_twine("upload", wheel_file, conf=pypirc)
 
-    package_files = [
-        path for path in server_root.iterdir() if not path.name.startswith(".")
-    ]
-    assert len(package_files) == 1
+    assert len(list(server_root.iterdir())) == 2
+    assert (server_root / SIDECAR_NAME).is_file()
     assert server_root.joinpath(wheel_file.name).is_file(), (
         wheel_file.name,
-        package_files,
+        list(server_root.iterdir()),
     )
 
 
@@ -413,47 +405,27 @@ def test_twine_upload_json_upload_times_drive_uv_exclude_newer(tmp_path):
 
     def build_wheel(version: str) -> Path:
         project_dir = tmp_path / version
-        dist_dir = tmp_path / "dist" / version
-        project_dir.mkdir(parents=True, exist_ok=True)
-        dist_dir.mkdir(parents=True, exist_ok=True)
+        dist_dir = project_dir / "dist"
+        project_dir.mkdir()
         project_dir.joinpath("setup.py").write_text(
-            f"from setuptools import setup\n\n"
+            "from setuptools import setup\n\n"
             f"setup(name={package!r}, version={version!r}, packages=[])\n"
         )
-        assert run_py_build(
-            project_dir,
-            f"--wheel --no-isolation --outdir {dist_dir}",
-        ) == 0
+        assert run_py_build(project_dir, "--wheel --no-isolation") == 0
         wheels = list(dist_dir.glob("*.whl"))
         assert len(wheels) == 1
         return wheels[0]
 
     def uv_install_version(
-        env_name: str,
-        index_url: str,
-        allow_host: str,
-        exclude_newer: str | None = None,
+        env_name: str, exclude_newer: str | None = None
     ) -> str:
         venv_dir = tmp_path / env_name
-        uv_dir = str(venv_dir.parent)
+        uv = ["uv", "--directory", str(tmp_path), "--no-config"]
         run(
-            [
-                "uv",
-                "--directory",
-                uv_dir,
-                "--no-config",
-                "venv",
-                str(venv_dir),
-                "--python",
-                sys.executable,
-            ],
-            check=True,
+            [*uv, "venv", str(venv_dir), "--python", sys.executable], check=True
         )
         args = [
-            "uv",
-            "--directory",
-            uv_dir,
-            "--no-config",
+            *uv,
             "pip",
             "install",
             "--no-cache",
@@ -468,7 +440,9 @@ def test_twine_upload_json_upload_times_drive_uv_exclude_newer(tmp_path):
             args.extend(["--exclude-newer", exclude_newer])
         args.append(package)
         run(args, check=True)
-        python = venv_dir / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+        python = venv_dir / (
+            "Scripts/python.exe" if os.name == "nt" else "bin/python"
+        )
         cmd = f"import importlib.metadata as md; print(md.version({package!r}))"
         return run(
             [str(python), "-c", cmd],
@@ -487,10 +461,13 @@ def test_twine_upload_json_upload_times_drive_uv_exclude_newer(tmp_path):
             run_twine("upload", older_wheel, conf=pypirc)
             run_twine("upload", newer_wheel, conf=pypirc)
 
-    sidecar_path = server_root / ".pypiserver-upload-times.json"
+    sidecar_path = server_root / SIDECAR_NAME
     assert sidecar_path.is_file()
     stored_upload_times = json.loads(sidecar_path.read_text())
-    assert stored_upload_times[older_wheel.name] < stored_upload_times[newer_wheel.name]
+    assert (
+        stored_upload_times[older_wheel.name]
+        < stored_upload_times[newer_wheel.name]
+    )
 
     older_uploaded = server_root / older_wheel.name
     newer_uploaded = server_root / newer_wheel.name
@@ -498,8 +475,10 @@ def test_twine_upload_json_upload_times_drive_uv_exclude_newer(tmp_path):
     os.utime(newer_uploaded, (1700000100, 1700000100))
 
     with run_server(server_root, other_cli="--disable-fallback") as install_srv:
+        index_url = f"{build_url(install_srv.port)}/simple/"
+        allow_host = f"localhost:{install_srv.port}"
         request = Request(
-            f"{build_url(install_srv.port)}/simple/{package}/",
+            f"{index_url}{package}/",
             headers={"Accept": "application/vnd.pypi.simple.v1+json"},
         )
         with urlopen(request) as response:
@@ -509,33 +488,20 @@ def test_twine_upload_json_upload_times_drive_uv_exclude_newer(tmp_path):
         assert body["name"] == package
         assert body["versions"] == [older_version, newer_version]
         files_by_name = {item["filename"]: item for item in body["files"]}
-        older_file = files_by_name[older_wheel.name]
-        newer_file = files_by_name[newer_wheel.name]
-        assert older_file["upload-time"] == stored_upload_times[older_wheel.name]
-        assert newer_file["upload-time"] == stored_upload_times[newer_wheel.name]
-        assert older_file["size"] == older_uploaded.stat().st_size
-        assert newer_file["size"] == newer_uploaded.stat().st_size
-        older_time = datetime.fromisoformat(
-            older_file["upload-time"].replace("Z", "+00:00")
-        )
-        newer_time = datetime.fromisoformat(
-            newer_file["upload-time"].replace("Z", "+00:00")
-        )
-        assert older_time.tzinfo == timezone.utc
-        assert newer_time.tzinfo == timezone.utc
+        times = []
+        for uploaded in (older_uploaded, newer_uploaded):
+            item = files_by_name[uploaded.name]
+            assert item["size"] == uploaded.stat().st_size
+            assert item["upload-time"] == stored_upload_times[uploaded.name]
+            timestamp = item["upload-time"].replace("Z", "+00:00")
+            uploaded_at = datetime.fromisoformat(timestamp)
+            assert uploaded_at.tzinfo == timezone.utc
+            times.append(uploaded_at)
+
+        older_time, newer_time = times
         assert older_time < newer_time
         cutover = older_time + (newer_time - older_time) / 2
         cutoff = cutover.isoformat().replace("+00:00", "Z")
-        index_url = f"{build_url(install_srv.port)}/simple/"
-        allow_host = f"localhost:{install_srv.port}"
 
-        assert uv_install_version(
-            "strict-env",
-            index_url,
-            allow_host,
-            exclude_newer=cutoff,
-        ) == older_version
-
-        assert (
-            uv_install_version("open-env", index_url, allow_host) == newer_version
-        )
+        assert uv_install_version("strict-env", cutoff) == older_version
+        assert uv_install_version("open-env") == newer_version

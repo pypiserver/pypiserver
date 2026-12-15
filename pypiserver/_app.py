@@ -25,6 +25,7 @@ from .bottle_wrapper import (
     static_file,
     template,
 )
+from .core import PkgFile
 from .pkg_helpers import guess_pkgname_and_version, normalize_pkgname_for_url
 from .upload_time import format_upload_time
 
@@ -60,7 +61,7 @@ def get_bad_url_redirect_path(request, project):
     return uri
 
 
-def simple_project_prefers_json(accept: str) -> bool:
+def simple_project_content_type(accept: str) -> str | None:
     # Quoted parameter values can contain commas, semicolons and literal "q=".
     accept = re.sub(r'"(?:\\.|[^"\\])*"', '""', accept)
     weights: dict[str, float] = {}
@@ -77,57 +78,51 @@ def simple_project_prefers_json(accept: str) -> bool:
             weights[media_type] = max(float(weight), weights.get(media_type, 0))
 
     # An explicit range overrides wildcards, even when its weight is zero.
-    def quality(types: tuple[str, ...], wildcard: str) -> float:
+    def quality(types: tuple[str, ...], wildcard: str) -> float | None:
         return max(
             (weights[t] for t in types if t in weights),
-            default=weights.get(wildcard, weights.get("*/*", -1)),
+            default=weights.get(wildcard, weights.get("*/*")),
         )
 
     json_q = quality(PEP_691_JSON_ACCEPT_TYPES, "application/*")
     html_q = quality(PEP_691_HTML_ACCEPT_TYPES, "text/*")
-    if html_q == 0 and json_q <= 0:
-        raise HTTPError(406, headers={"Vary": "Accept"})
-    if json_q == html_q:
-        return any(t in weights for t in PEP_691_JSON_ACCEPT_TYPES)
-    return json_q > 0 and json_q > html_q
+    if not json_q:
+        return None if html_q == 0 else "text/html"
+    if html_q is None or json_q > html_q:
+        return PEP_691_JSON_CONTENT_TYPE
+    if json_q == html_q and any(
+        t in weights for t in PEP_691_JSON_ACCEPT_TYPES
+    ):
+        return PEP_691_JSON_CONTENT_TYPE
+    return "text/html"
 
 
-def simple_project_url(current_uri, package):
+def simple_project_url(current_uri: str, package: PkgFile) -> str:
     return urljoin(current_uri, f"../../packages/{package.fname_and_hash}")
 
 
-def simple_project_hashes(package):
-    package.fname_and_hash
-    if not package.digest:
-        return {}
-
-    algo, sep, value = package.digest.partition("=")
-    if not sep or not value:
-        return {}
-    return {algo: value}
-
-
-def simple_project_file_json(current_uri, package):
+def simple_project_file_json(
+    current_uri: str, package: PkgFile
+) -> dict[str, object]:
     assert package.fn is not None
     assert package.relfn is not None
     assert package.upload_time is not None
 
+    # Building the URL computes the digest lazily.
+    url = simple_project_url(current_uri, package)
+    algo, _, value = (package.digest or "").partition("=")
+
     return {
         "filename": os.path.basename(package.relfn),
-        "url": simple_project_url(current_uri, package),
-        "hashes": simple_project_hashes(package),
+        "url": url,
+        "hashes": {algo: value} if algo and value else {},
         "size": os.path.getsize(package.fn),
         "upload-time": format_upload_time(package.upload_time),
     }
 
 
-def simple_project_versions(packages):
-    return list(dict.fromkeys(package.version for package in packages))
-
-
 class auth:
-    """decorator to apply authentication if specified for the decorated
-    method & action"""
+    """decorator to apply authentication if specified for the decorated method & action"""
 
     def __init__(self, action):
         self.action = action
@@ -137,8 +132,7 @@ class auth:
             if self.action in config.authenticate:
                 if not request.auth or request.auth[1] is None:
                     raise HTTPError(
-                        401,
-                        headers={"WWW-Authenticate": 'Basic realm="pypi"'},
+                        401, headers={"WWW-Authenticate": 'Basic realm="pypi"'}
                     )
                 if not config.auther(*request.auth):
                     raise HTTPError(403)
@@ -237,8 +231,10 @@ def file_upload():
     )
     if not ufiles.pkg:
         raise HTTPError(400, "Missing 'content' file-field!")
-    signature_name = f"{ufiles.pkg.raw_filename}.asc"
-    if ufiles.sig and signature_name != ufiles.sig.raw_filename:
+    if (
+        ufiles.sig
+        and f"{ufiles.pkg.raw_filename}.asc" != ufiles.sig.raw_filename
+    ):
         raise HTTPError(
             400,
             f"Unrelated signature {ufiles.sig!r} for package {ufiles.pkg!r}!",
@@ -260,8 +256,7 @@ def file_upload():
             )
 
             http_code = 409
-            # twine 1.7.0+ expects status 400 to match compatibility
-            # with pypi.org
+            # twine 1.7.0+ expects status 400 to match compatibility with pypi.org
             # see: https://github.com/pypa/twine/issues/1265
             if "twine" in request.headers.get("User-Agent", ""):
                 http_code = 400
@@ -345,9 +340,7 @@ def handle_rpc():
                 response.append(d)
             ordering += 1
         call_string = xmlrpclib.dumps(
-            (response,),
-            "search",
-            methodresponse=True,
+            (response,), "search", methodresponse=True
         )
         return call_string
 
@@ -395,9 +388,15 @@ def simple(project):
 
     current_uri = request_fullpath(request)
 
+    content_type = simple_project_content_type(
+        request.headers.get("Accept", "")
+    )
+    if content_type is None:
+        return HTTPError(406, headers={"Vary": "Accept"})
+
     response.add_header("Vary", "Accept")
-    if simple_project_prefers_json(request.headers.get("Accept", "")):
-        response.content_type = PEP_691_JSON_CONTENT_TYPE
+    if content_type == PEP_691_JSON_CONTENT_TYPE:
+        response.content_type = content_type
         return dumps(
             {
                 "meta": {"api-version": "1.4"},
@@ -406,7 +405,9 @@ def simple(project):
                     simple_project_file_json(current_uri, package)
                     for package in packages
                 ],
-                "versions": simple_project_versions(packages),
+                "versions": list(
+                    dict.fromkeys(pkg.version for pkg in packages)
+                ),
             }
         )
 
@@ -481,8 +482,7 @@ def server_static(filename):
             )
             if config.cache_control:
                 response.set_header(
-                    "Cache-Control",
-                    f"public, max-age={config.cache_control}",
+                    "Cache-Control", f"public, max-age={config.cache_control}"
                 )
             return response
 

@@ -1,5 +1,3 @@
-from __future__ import annotations
-
 import json
 import logging
 import os
@@ -7,13 +5,9 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-logger = logging.getLogger(__name__)
+log = logging.getLogger(__name__)
 
 SIDECAR_NAME = ".pypiserver-upload-times.json"
-
-
-def sidecar_path(root: Path) -> Path:
-    return Path(root) / SIDECAR_NAME
 
 
 def normalize_upload_time_key(root: Path, package_path: Path) -> str:
@@ -33,10 +27,7 @@ def parse_upload_time(value: str) -> datetime:
 
 
 def load_upload_times(root: Path) -> dict[str, datetime]:
-    path = sidecar_path(root)
-    if not path.exists():
-        return {}
-
+    path = Path(root) / SIDECAR_NAME
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
         if not isinstance(raw, dict):
@@ -45,23 +36,19 @@ def load_upload_times(root: Path) -> dict[str, datetime]:
             str(key): parse_upload_time(str(value))
             for key, value in raw.items()
         }
-    except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
-        logger.warning(
-            "Failed to read upload-time metadata from %s: %s",
-            path,
-            exc,
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError, TypeError) as exc:
+        log.warning(
+            "Failed to read upload-time metadata from %s: %s", path, exc
         )
         return {}
 
 
 def save_upload_times(root: Path, metadata: dict[str, datetime]) -> None:
-    root = Path(root)
-    path = sidecar_path(root)
+    path = Path(root) / SIDECAR_NAME
     if not metadata:
-        try:
-            path.unlink()
-        except FileNotFoundError:
-            pass
+        path.unlink(missing_ok=True)
         return
 
     serialized = json.dumps(
@@ -81,10 +68,7 @@ def save_upload_times(root: Path, metadata: dict[str, datetime]) -> None:
             fh.write("\n")
         os.replace(tmp_name, path)
     except Exception:
-        try:
-            os.unlink(tmp_name)
-        except FileNotFoundError:
-            pass
+        Path(tmp_name).unlink(missing_ok=True)
         raise
 
 

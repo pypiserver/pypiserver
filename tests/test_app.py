@@ -11,11 +11,11 @@ from urllib.parse import urlparse
 import pytest
 import webtest
 
-from pypiserver import __main__, _app, bottle_wrapper
-from pypiserver.backend import CachingFileBackend
-
 # Local Imports
 from tests.test_pkg_helpers import files, invalid_files
+from pypiserver import __main__, bottle_wrapper, _app
+from pypiserver.backend import CachingFileBackend
+from pypiserver.upload_time import SIDECAR_NAME
 
 # Enable logging to detect any problems with it
 ##
@@ -117,14 +117,6 @@ def add_file_to_root(app):
     return file_adder
 
 
-def listed_root_entries(root):
-    entries = []
-    for entry in root.listdir():
-        if not entry.basename.startswith("."):
-            entries.append(entry.basename)
-    return entries
-
-
 def test_root_count(root, testapp, add_file_to_root):
     """Test that the welcome page count updates with added packages
 
@@ -140,7 +132,9 @@ def test_root_count(root, testapp, add_file_to_root):
 
 def test_root_hostname(testapp):
     resp = testapp.get("/", headers={"Host": "systemexit.de"})
-    resp.mustcontain("easy_install --index-url http://systemexit.de/simple/ PACKAGE")
+    resp.mustcontain(
+        "easy_install --index-url http://systemexit.de/simple/ PACKAGE"
+    )
     # go("http://systemexit.de/")
 
 
@@ -354,32 +348,31 @@ def test_simple_index(root, testapp):
     assert resp.headers["Vary"] == "Accept"
 
 
+SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
+
+
 @pytest.mark.parametrize(
     ("accept", "expected"),
     [
         ("text/html, application/vnd.pypi.simple.v1+json;q=0", "text/html"),
-        ("application/vnd.pypi.simple.v1+json;q=0.2, text/html;q=0.9", "text/html"),
+        (f"{SIMPLE_JSON};q=0.2, text/html;q=0.9", "text/html"),
         ("application/vnd.pypi.simple.latest+json;q=0, */*", "text/html"),
-        ("application/vnd.pypi.simple.v1+json;q=0.1, */*;q=0.5", "text/html"),
+        (f"{SIMPLE_JSON};q=0.1, */*;q=0.5", "text/html"),
         (
-            "application/vnd.pypi.simple.v1+json;q=0.1, "
-            "application/vnd.pypi.simple.v1+html",
+            f"{SIMPLE_JSON};q=0.1, application/vnd.pypi.simple.v1+html",
             "text/html",
         ),
-        ("application/vnd.pypi.simple.v1+json;q=invalid", "text/html"),
-        ("application/vnd.pypi.simple.v1+json;q=1.1", "text/html"),
-        ("application/vnd.pypi.simple.v1+json-extra", "text/html"),
-        ('application/vnd.pypi.simple.v1+json;note="x,y;q=1;z";q=0', "text/html"),
+        (f"{SIMPLE_JSON};q=invalid", "text/html"),
+        (f"{SIMPLE_JSON};q=1.1", "text/html"),
+        (f"{SIMPLE_JSON}-extra", "text/html"),
+        (f'{SIMPLE_JSON};note="x,y;q=1;z";q=0', "text/html"),
         ("*/*", "text/html"),
-        ("text/html;q=0, */*", _app.PEP_691_JSON_CONTENT_TYPE),
-        ("application/*, text/*;q=0.5", _app.PEP_691_JSON_CONTENT_TYPE),
-        (
-            "text/html, application/vnd.pypi.simple.v1+json",
-            _app.PEP_691_JSON_CONTENT_TYPE,
-        ),
+        ("text/html;q=0, */*", SIMPLE_JSON),
+        ("application/*, text/*;q=0.5", SIMPLE_JSON),
+        (f"text/html, {SIMPLE_JSON}", SIMPLE_JSON),
         (
             "text/html;q=0.1, Application/Vnd.Pypi.Simple.Latest+Json; Q=0.8",
-            _app.PEP_691_JSON_CONTENT_TYPE,
+            SIMPLE_JSON,
         ),
     ],
 )
@@ -392,8 +385,10 @@ def test_simple_project_accept(root, testapp, accept, expected):
 
 def test_simple_project_rejects_both_formats(root, testapp):
     root.join("foobar-1.0.zip").write("")
-    accept = "text/html;q=0, application/vnd.pypi.simple.v1+json;q=0"
-    resp = testapp.get("/simple/foobar/", headers={"Accept": accept}, status=406)
+    accept = f"text/html;q=0, {SIMPLE_JSON};q=0"
+    resp = testapp.get(
+        "/simple/foobar/", headers={"Accept": accept}, status=406
+    )
     assert resp.headers["Vary"] == "Accept"
 
 
@@ -416,18 +411,24 @@ def test_simple_index_case(root, testapp):
 
 def test_nonroot_root(testpriv):
     resp = testpriv.get("/priv/", headers={"Host": "nonroot"})
-    resp.mustcontain("easy_install --index-url http://nonroot/priv/simple/ PACKAGE")
+    resp.mustcontain(
+        "easy_install --index-url http://nonroot/priv/simple/ PACKAGE"
+    )
 
 
 def test_nonroot_root_with_x_forwarded_host(testapp):
     resp = testapp.get("/", headers={"X-Forwarded-Host": "forward.ed/priv/"})
-    resp.mustcontain("easy_install --index-url http://forward.ed/priv/simple/ PACKAGE")
+    resp.mustcontain(
+        "easy_install --index-url http://forward.ed/priv/simple/ PACKAGE"
+    )
     resp.mustcontain("""<a href="/priv/packages/">here</a>""")
 
 
 def test_nonroot_root_with_x_forwarded_host_without_trailing_slash(testapp):
     resp = testapp.get("/", headers={"X-Forwarded-Host": "forward.ed/priv"})
-    resp.mustcontain("easy_install --index-url http://forward.ed/priv/simple/ PACKAGE")
+    resp.mustcontain(
+        "easy_install --index-url http://forward.ed/priv/simple/ PACKAGE"
+    )
     resp.mustcontain("""<a href="/priv/packages/">here</a>""")
 
 
@@ -439,12 +440,13 @@ def test_nonroot_simple_index(root, testpriv, add_file_to_root):
     assert links[0]["href"].startswith("/priv/packages/foobar-1.0.zip#")
 
 
-def test_nonroot_simple_index_with_x_forwarded_host(root, testapp, add_file_to_root):
+def test_nonroot_simple_index_with_x_forwarded_host(
+    root, testapp, add_file_to_root
+):
     add_file_to_root(root, "foobar-1.0.zip", "123")
 
     resp = testapp.get(
-        "/simple/foobar/",
-        headers={"X-Forwarded-Host": "forwarded.ed/priv/"},
+        "/simple/foobar/", headers={"X-Forwarded-Host": "forwarded.ed/priv/"}
     )
     links = resp.html("a")
     assert len(links) == 1
@@ -459,12 +461,13 @@ def test_nonroot_simple_packages(root, testpriv, add_file_to_root):
     assert "/priv/packages/foobar-1.0.zip#" in links[0]["href"]
 
 
-def test_nonroot_simple_packages_with_x_forwarded_host(root, testapp, add_file_to_root):
+def test_nonroot_simple_packages_with_x_forwarded_host(
+    root, testapp, add_file_to_root
+):
     add_file_to_root(root, "foobar-1.0.zip", "123")
 
     resp = testapp.get(
-        "/packages/",
-        headers={"X-Forwarded-Host": "forwarded/priv/"},
+        "/packages/", headers={"X-Forwarded-Host": "forwarded/priv/"}
     )
     links = resp.html("a")
     assert len(links) == 1
@@ -600,7 +603,9 @@ def test_upload_badAction(testapp):
     assert "Unsupported ':action' field: BAD" in unescape(resp.text)
 
 
-@pytest.mark.parametrize("package", [f[0] for f in files if f[1] and "/" not in f[0]])
+@pytest.mark.parametrize(
+    "package", [f[0] for f in files if f[1] and "/" not in f[0]]
+)
 def test_upload(package, root, testapp):
     resp = testapp.post(
         "/",
@@ -608,7 +613,8 @@ def test_upload(package, root, testapp):
         upload_files=[("content", package, b"")],
     )
     assert resp.status_int == 200
-    uploaded_pkgs = listed_root_entries(root)
+    uploaded_pkgs = [f.basename for f in root.listdir()]
+    uploaded_pkgs.remove(SIDECAR_NAME)
     assert len(uploaded_pkgs) == 1
     assert uploaded_pkgs[0].lower() == package.lower()
 
@@ -643,7 +649,9 @@ def test_upload_conflict_on_existing_for_twine_compatibility(root, testapp):
     assert "Package 'foo_bar-1.0.tar.gz' already exists!" in unescape(resp.text)
 
 
-@pytest.mark.parametrize("package", [f[0] for f in files if f[1] and "/" not in f[0]])
+@pytest.mark.parametrize(
+    "package", [f[0] for f in files if f[1] and "/" not in f[0]]
+)
 def test_upload_with_signature(package, root, testapp):
     resp = testapp.post(
         "/",
@@ -654,7 +662,8 @@ def test_upload_with_signature(package, root, testapp):
         ],
     )
     assert resp.status_int == 200
-    uploaded_pkgs = [basename.lower() for basename in listed_root_entries(root)]
+    uploaded_pkgs = [f.basename.lower() for f in root.listdir()]
+    uploaded_pkgs.remove(SIDECAR_NAME)
     assert len(uploaded_pkgs) == 2
     assert package.lower() in uploaded_pkgs
     assert f"{package.lower()}.asc" in uploaded_pkgs
@@ -782,10 +791,10 @@ class TestRemovePkg:
     def test_remove_pkg(self, root, testapp, pkg, name, ver):
         """Packages can be removed via POST."""
         root.join(pkg).write("")
-        assert listed_root_entries(root) == [pkg]
+        assert len(os.listdir(str(root))) == 1
         params = {":action": "remove_pkg", "name": name, "version": ver}
         testapp.post("/", params=params)
-        assert listed_root_entries(root) == []
+        assert len(os.listdir(str(root))) == 0
 
     @pytest.mark.parametrize(
         "pkg, name, ver",
@@ -804,21 +813,15 @@ class TestRemovePkg:
         ),
     )
     def test_remove_pkg_only_targeted(
-        self,
-        root,
-        testapp,
-        pkg,
-        name,
-        ver,
-        other,
+        self, root, testapp, pkg, name, ver, other
     ):
         """Only the targeted package is removed."""
         root.join(pkg).write("")
         root.join(other).write("")
-        assert sorted(listed_root_entries(root)) == sorted([pkg, other])
+        assert len(os.listdir(str(root))) == 2
         params = {":action": "remove_pkg", "name": name, "version": ver}
         testapp.post("/", params=params)
-        assert listed_root_entries(root) == [other]
+        assert os.listdir(str(root)) == [other]
 
     @pytest.mark.parametrize(
         "pkgs, name, ver",
@@ -834,10 +837,10 @@ class TestRemovePkg:
         """Test that all instances of the target are removed."""
         for pkg in pkgs:
             root.join(pkg).write("")
-        assert sorted(listed_root_entries(root)) == sorted(pkgs)
+        assert len(os.listdir(str(root))) == len(pkgs)
         params = {":action": "remove_pkg", "name": name, "version": ver}
         testapp.post("/", params=params)
-        assert listed_root_entries(root) == []
+        assert len(os.listdir(str(root))) == 0
 
     @pytest.mark.parametrize(
         "pkgs, name, ver",
@@ -914,6 +917,8 @@ class TestRemovePkg:
 def test_redirect_project_encodes_newlines():
     """Ensure raw newlines are url encoded in the generated redirect."""
     project = "\nSet-Cookie:malicious=1;"
-    request = bottle_wrapper.Request({"HTTP_X_FORWARDED_PROTO": "/\nSet-Cookie:malicious=1;"})
+    request = bottle_wrapper.Request(
+        {"HTTP_X_FORWARDED_PROTO": "/\nSet-Cookie:malicious=1;"}
+    )
     newpath = _app.get_bad_url_redirect_path(request, project)
     assert "\n" not in newpath
