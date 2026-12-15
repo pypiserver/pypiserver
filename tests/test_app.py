@@ -351,6 +351,50 @@ def test_simple_index(root, testapp):
 
     resp = testapp.get("/simple/foobar/")
     assert len(resp.html("a")) == 2
+    assert resp.headers["Vary"] == "Accept"
+
+
+@pytest.mark.parametrize(
+    ("accept", "expected"),
+    [
+        ("text/html, application/vnd.pypi.simple.v1+json;q=0", "text/html"),
+        ("application/vnd.pypi.simple.v1+json;q=0.2, text/html;q=0.9", "text/html"),
+        ("application/vnd.pypi.simple.latest+json;q=0, */*", "text/html"),
+        ("application/vnd.pypi.simple.v1+json;q=0.1, */*;q=0.5", "text/html"),
+        (
+            "application/vnd.pypi.simple.v1+json;q=0.1, "
+            "application/vnd.pypi.simple.v1+html",
+            "text/html",
+        ),
+        ("application/vnd.pypi.simple.v1+json;q=invalid", "text/html"),
+        ("application/vnd.pypi.simple.v1+json;q=1.1", "text/html"),
+        ("application/vnd.pypi.simple.v1+json-extra", "text/html"),
+        ('application/vnd.pypi.simple.v1+json;note="x,y;q=1;z";q=0', "text/html"),
+        ("*/*", "text/html"),
+        ("text/html;q=0, */*", _app.PEP_691_JSON_CONTENT_TYPE),
+        ("application/*, text/*;q=0.5", _app.PEP_691_JSON_CONTENT_TYPE),
+        (
+            "text/html, application/vnd.pypi.simple.v1+json",
+            _app.PEP_691_JSON_CONTENT_TYPE,
+        ),
+        (
+            "text/html;q=0.1, Application/Vnd.Pypi.Simple.Latest+Json; Q=0.8",
+            _app.PEP_691_JSON_CONTENT_TYPE,
+        ),
+    ],
+)
+def test_simple_project_accept(root, testapp, accept, expected):
+    root.join("foobar-1.0.zip").write("")
+    resp = testapp.get("/simple/foobar/", headers={"Accept": accept})
+    assert resp.content_type == expected
+    assert resp.headers["Vary"] == "Accept"
+
+
+def test_simple_project_rejects_both_formats(root, testapp):
+    root.join("foobar-1.0.zip").write("")
+    accept = "text/html;q=0, application/vnd.pypi.simple.v1+json;q=0"
+    resp = testapp.get("/simple/foobar/", headers={"Accept": accept}, status=406)
+    assert resp.headers["Vary"] == "Accept"
 
 
 def test_simple_index_list(root, testapp):

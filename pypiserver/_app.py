@@ -37,6 +37,11 @@ PEP_691_JSON_ACCEPT_TYPES = (
     PEP_691_JSON_CONTENT_TYPE,
     "application/vnd.pypi.simple.latest+json",
 )
+PEP_691_HTML_ACCEPT_TYPES = (
+    "text/html",
+    "application/vnd.pypi.simple.v1+html",
+    "application/vnd.pypi.simple.latest+html",
+)
 
 
 def request_fullpath(request):
@@ -53,6 +58,38 @@ def get_bad_url_redirect_path(request, project):
     project = quote(project)
     uri += f"/simple/{project}/"
     return uri
+
+
+def simple_project_prefers_json(accept: str) -> bool:
+    # Quoted parameter values can contain commas, semicolons and literal "q=".
+    accept = re.sub(r'"(?:\\.|[^"\\])*"', '""', accept)
+    weights: dict[str, float] = {}
+    for item in accept.lower().split(","):
+        media_type, *params = item.split(";")
+        media_type = media_type.strip()
+        weight = "1"
+        for param in params:
+            name, _, value = param.partition("=")
+            if name.strip() == "q":
+                weight = value.strip()
+                break
+        if re.fullmatch(r"0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?", weight):
+            weights[media_type] = max(float(weight), weights.get(media_type, 0))
+
+    # An explicit range overrides wildcards, even when its weight is zero.
+    def quality(types: tuple[str, ...], wildcard: str) -> float:
+        return max(
+            (weights[t] for t in types if t in weights),
+            default=weights.get(wildcard, weights.get("*/*", -1)),
+        )
+
+    json_q = quality(PEP_691_JSON_ACCEPT_TYPES, "application/*")
+    html_q = quality(PEP_691_HTML_ACCEPT_TYPES, "text/*")
+    if html_q == 0 and json_q <= 0:
+        raise HTTPError(406, headers={"Vary": "Accept"})
+    if json_q == html_q:
+        return any(t in weights for t in PEP_691_JSON_ACCEPT_TYPES)
+    return json_q > 0 and json_q > html_q
 
 
 def simple_project_url(current_uri, package):
@@ -358,10 +395,8 @@ def simple(project):
 
     current_uri = request_fullpath(request)
 
-    if any(
-        media_type in request.headers.get("Accept", "")
-        for media_type in PEP_691_JSON_ACCEPT_TYPES
-    ):
+    response.add_header("Vary", "Accept")
+    if simple_project_prefers_json(request.headers.get("Accept", "")):
         response.content_type = PEP_691_JSON_CONTENT_TYPE
         return dumps(
             {
