@@ -5,6 +5,7 @@ import itertools
 import logging
 import os
 import typing as t
+from datetime import datetime, timezone
 from pathlib import Path
 
 from .cache import ENABLE_CACHING, CacheManager
@@ -13,6 +14,12 @@ from .pkg_helpers import (
     guess_pkgname_and_version,
     is_listed_path,
     normalize_pkgname,
+)
+from .upload_time import (
+    fallback_upload_time,
+    load_upload_times,
+    normalize_upload_time_key,
+    save_upload_times,
 )
 
 if t.TYPE_CHECKING:
@@ -146,7 +153,13 @@ class SimpleFileBackend(Backend):
         return itertools.chain.from_iterable(listdir(r) for r in self.roots)
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
-        write_file(stream, self.roots[0].joinpath(filename))
+        root = self.roots[0]
+        package_path = root / filename
+        write_file(stream, package_path)
+        upload_times = load_upload_times(root)
+        key = normalize_upload_time_key(root, package_path)
+        upload_times[key] = datetime.now(timezone.utc)
+        save_upload_times(root, upload_times)
 
     def remove_package(self, pkg: PkgFile) -> None:
         if pkg.fn is not None:
@@ -159,6 +172,14 @@ class SimpleFileBackend(Backend):
             except OSError:
                 log.exception("Unexpected error removing package: %s", pkg.fn)
                 raise
+
+        if pkg.root is None or pkg.relfn is None:
+            return
+
+        root = Path(pkg.root)
+        upload_times = load_upload_times(root)
+        if upload_times.pop(pkg.relfn, None) is not None:
+            save_upload_times(root, upload_times)
 
     def exists(self, filename: str) -> bool:
         return any(
@@ -184,6 +205,7 @@ class CachingFileBackend(SimpleFileBackend):
 
     def remove_package(self, pkg: PkgFile) -> None:
         super().remove_package(pkg)
+        assert pkg.root is not None
         self.cache_manager.invalidate_root_cache(pkg.root)
 
     def get_all_packages(self) -> t.Iterable[PkgFile]:
@@ -233,18 +255,22 @@ def all_listed_files(root: Path) -> t.Iterator[Path]:
 
 
 def valid_packages(root: Path, files: t.Iterable[Path]) -> t.Iterator[PkgFile]:
+    upload_times = load_upload_times(root)
     for file in files:
         res = guess_pkgname_and_version(str(file.name))
         if res is not None:
             pkgname, version = res
             fn = str(file)
             root_name = str(root)
+            relfn = file.relative_to(root).as_posix()
+            upload_time = upload_times.get(relfn) or fallback_upload_time(file)
             yield PkgFile(
                 pkgname=pkgname,
                 version=version,
                 fn=fn,
                 root=root_name,
-                relfn=fn[len(root_name) + 1 :],
+                relfn=relfn,
+                upload_time=upload_time,
             )
 
 

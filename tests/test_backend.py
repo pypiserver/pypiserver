@@ -1,8 +1,12 @@
+import io
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
 from pypiserver.backend import listdir
+from pypiserver.config import Config
+from pypiserver.upload_time import SIDECAR_NAME, load_upload_times
 
 
 def create_path(root: Path, path: Path):
@@ -40,3 +44,39 @@ def test_listdir_doesnt_generate_pkgfile_for_invalid_file(tmp_path, path_name):
     path = Path(path_name)
     create_path(tmp_path, path)
     assert not list(listdir(tmp_path))
+
+
+@pytest.fixture
+def backend(tmp_path):
+    return Config.default_with_overrides(
+        roots=[tmp_path], backend_arg="simple-dir", hash_algo=None
+    ).backend
+
+
+def test_add_package_persists_upload_time(tmp_path, backend):
+    before = datetime.now(timezone.utc)
+    backend.add_package("demo-1.0.tar.gz", io.BytesIO(b"payload"))
+
+    assert (tmp_path / "demo-1.0.tar.gz").read_bytes() == b"payload"
+    metadata = load_upload_times(tmp_path)
+    assert set(metadata) == {"demo-1.0.tar.gz"}
+    assert before <= metadata["demo-1.0.tar.gz"] <= datetime.now(timezone.utc)
+
+
+def test_remove_package_updates_upload_times(tmp_path, backend):
+    backend.add_package("demo-1.0.tar.gz", io.BytesIO(b"demo"))
+    backend.add_package("other-2.0.tar.gz", io.BytesIO(b"other"))
+
+    packages = {pkg.relfn: pkg for pkg in backend.get_all_packages()}
+
+    backend.remove_package(packages["demo-1.0.tar.gz"])
+
+    assert not (tmp_path / "demo-1.0.tar.gz").exists()
+    assert set(load_upload_times(tmp_path)) == {"other-2.0.tar.gz"}
+    assert (tmp_path / SIDECAR_NAME).exists()
+
+    backend.remove_package(packages["other-2.0.tar.gz"])
+
+    assert not (tmp_path / "other-2.0.tar.gz").exists()
+    assert load_upload_times(tmp_path) == {}
+    assert not (tmp_path / SIDECAR_NAME).exists()

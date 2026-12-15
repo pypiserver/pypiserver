@@ -15,6 +15,7 @@ import webtest
 from tests.test_pkg_helpers import files, invalid_files
 from pypiserver import __main__, bottle_wrapper, _app
 from pypiserver.backend import CachingFileBackend
+from pypiserver.upload_time import SIDECAR_NAME
 
 # Enable logging to detect any problems with it
 ##
@@ -344,6 +345,51 @@ def test_simple_index(root, testapp):
 
     resp = testapp.get("/simple/foobar/")
     assert len(resp.html("a")) == 2
+    assert resp.headers["Vary"] == "Accept"
+
+
+SIMPLE_JSON = "application/vnd.pypi.simple.v1+json"
+
+
+@pytest.mark.parametrize(
+    ("accept", "expected"),
+    [
+        ("text/html, application/vnd.pypi.simple.v1+json;q=0", "text/html"),
+        (f"{SIMPLE_JSON};q=0.2, text/html;q=0.9", "text/html"),
+        ("application/vnd.pypi.simple.latest+json;q=0, */*", "text/html"),
+        (f"{SIMPLE_JSON};q=0.1, */*;q=0.5", "text/html"),
+        (
+            f"{SIMPLE_JSON};q=0.1, application/vnd.pypi.simple.v1+html",
+            "text/html",
+        ),
+        (f"{SIMPLE_JSON};q=invalid", "text/html"),
+        (f"{SIMPLE_JSON};q=1.1", "text/html"),
+        (f"{SIMPLE_JSON}-extra", "text/html"),
+        (f'{SIMPLE_JSON};note="x,y;q=1;z";q=0', "text/html"),
+        ("*/*", "text/html"),
+        ("text/html;q=0, */*", SIMPLE_JSON),
+        ("application/*, text/*;q=0.5", SIMPLE_JSON),
+        (f"text/html, {SIMPLE_JSON}", SIMPLE_JSON),
+        (
+            "text/html;q=0.1, Application/Vnd.Pypi.Simple.Latest+Json; Q=0.8",
+            SIMPLE_JSON,
+        ),
+    ],
+)
+def test_simple_project_accept(root, testapp, accept, expected):
+    root.join("foobar-1.0.zip").write("")
+    resp = testapp.get("/simple/foobar/", headers={"Accept": accept})
+    assert resp.content_type == expected
+    assert resp.headers["Vary"] == "Accept"
+
+
+def test_simple_project_rejects_both_formats(root, testapp):
+    root.join("foobar-1.0.zip").write("")
+    accept = f"text/html;q=0, {SIMPLE_JSON};q=0"
+    resp = testapp.get(
+        "/simple/foobar/", headers={"Accept": accept}, status=406
+    )
+    assert resp.headers["Vary"] == "Accept"
 
 
 def test_simple_index_list(root, testapp):
@@ -568,6 +614,7 @@ def test_upload(package, root, testapp):
     )
     assert resp.status_int == 200
     uploaded_pkgs = [f.basename for f in root.listdir()]
+    uploaded_pkgs.remove(SIDECAR_NAME)
     assert len(uploaded_pkgs) == 1
     assert uploaded_pkgs[0].lower() == package.lower()
 
@@ -616,6 +663,7 @@ def test_upload_with_signature(package, root, testapp):
     )
     assert resp.status_int == 200
     uploaded_pkgs = [f.basename.lower() for f in root.listdir()]
+    uploaded_pkgs.remove(SIDECAR_NAME)
     assert len(uploaded_pkgs) == 2
     assert package.lower() in uploaded_pkgs
     assert f"{package.lower()}.asc" in uploaded_pkgs
@@ -773,7 +821,7 @@ class TestRemovePkg:
         assert len(os.listdir(str(root))) == 2
         params = {":action": "remove_pkg", "name": name, "version": ver}
         testapp.post("/", params=params)
-        assert len(os.listdir(str(root))) == 1
+        assert os.listdir(str(root)) == [other]
 
     @pytest.mark.parametrize(
         "pkgs, name, ver",

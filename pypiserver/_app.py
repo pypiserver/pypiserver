@@ -25,11 +25,24 @@ from .bottle_wrapper import (
     static_file,
     template,
 )
+from .core import PkgFile
 from .pkg_helpers import guess_pkgname_and_version, normalize_pkgname_for_url
+from .upload_time import format_upload_time
 
 log = logging.getLogger(__name__)
 config: RunConfig
 app = Bottle()
+
+PEP_691_JSON_CONTENT_TYPE = "application/vnd.pypi.simple.v1+json"
+PEP_691_JSON_ACCEPT_TYPES = (
+    PEP_691_JSON_CONTENT_TYPE,
+    "application/vnd.pypi.simple.latest+json",
+)
+PEP_691_HTML_ACCEPT_TYPES = (
+    "text/html",
+    "application/vnd.pypi.simple.v1+html",
+    "application/vnd.pypi.simple.latest+html",
+)
 
 
 def request_fullpath(request):
@@ -46,6 +59,66 @@ def get_bad_url_redirect_path(request, project):
     project = quote(project)
     uri += f"/simple/{project}/"
     return uri
+
+
+def simple_project_content_type(accept: str) -> str | None:
+    # Quoted parameter values can contain commas, semicolons and literal "q=".
+    accept = re.sub(r'"(?:\\.|[^"\\])*"', '""', accept)
+    weights: dict[str, float] = {}
+    for item in accept.lower().split(","):
+        media_type, *params = item.split(";")
+        media_type = media_type.strip()
+        weight = "1"
+        for param in params:
+            name, _, value = param.partition("=")
+            if name.strip() == "q":
+                weight = value.strip()
+                break
+        if re.fullmatch(r"0(?:\.[0-9]{0,3})?|1(?:\.0{0,3})?", weight):
+            weights[media_type] = max(float(weight), weights.get(media_type, 0))
+
+    # An explicit range overrides wildcards, even when its weight is zero.
+    def quality(types: tuple[str, ...], wildcard: str) -> float | None:
+        return max(
+            (weights[t] for t in types if t in weights),
+            default=weights.get(wildcard, weights.get("*/*")),
+        )
+
+    json_q = quality(PEP_691_JSON_ACCEPT_TYPES, "application/*")
+    html_q = quality(PEP_691_HTML_ACCEPT_TYPES, "text/*")
+    if not json_q:
+        return None if html_q == 0 else "text/html"
+    if html_q is None or json_q > html_q:
+        return PEP_691_JSON_CONTENT_TYPE
+    if json_q == html_q and any(
+        t in weights for t in PEP_691_JSON_ACCEPT_TYPES
+    ):
+        return PEP_691_JSON_CONTENT_TYPE
+    return "text/html"
+
+
+def simple_project_url(current_uri: str, package: PkgFile) -> str:
+    return urljoin(current_uri, f"../../packages/{package.fname_and_hash}")
+
+
+def simple_project_file_json(
+    current_uri: str, package: PkgFile
+) -> dict[str, object]:
+    assert package.fn is not None
+    assert package.relfn is not None
+    assert package.upload_time is not None
+
+    # Building the URL computes the digest lazily.
+    url = simple_project_url(current_uri, package)
+    algo, _, value = (package.digest or "").partition("=")
+
+    return {
+        "filename": os.path.basename(package.relfn),
+        "url": url,
+        "hashes": {algo: value} if algo and value else {},
+        "size": os.path.getsize(package.fn),
+        "upload-time": format_upload_time(package.upload_time),
+    }
 
 
 class auth:
@@ -315,10 +388,33 @@ def simple(project):
 
     current_uri = request_fullpath(request)
 
+    content_type = simple_project_content_type(
+        request.headers.get("Accept", "")
+    )
+    if content_type is None:
+        return HTTPError(406, headers={"Vary": "Accept"})
+
+    response.add_header("Vary", "Accept")
+    if content_type == PEP_691_JSON_CONTENT_TYPE:
+        response.content_type = content_type
+        return dumps(
+            {
+                "meta": {"api-version": "1.4"},
+                "name": project,
+                "files": [
+                    simple_project_file_json(current_uri, package)
+                    for package in packages
+                ],
+                "versions": list(
+                    dict.fromkeys(pkg.version for pkg in packages)
+                ),
+            }
+        )
+
     links = (
         (
             os.path.basename(pkg.relfn),
-            urljoin(current_uri, f"../../packages/{pkg.fname_and_hash}"),
+            simple_project_url(current_uri, pkg),
         )
         for pkg in packages
     )
