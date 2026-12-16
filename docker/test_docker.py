@@ -437,6 +437,26 @@ class TestBasics:
         )
         run("python", "-c", "'import pypiserver_mypkg; mypkg.pkg_name()'")
 
+    def test_index_tracks_external_package_changes(
+        self, container: ContainerInfo
+    ) -> None:
+        """Changes outside the upload API must invalidate a warm index."""
+        url = f"http://localhost:{container.port}/simple/"
+        package = "/data/packages/external_demo-1.0.tar.gz"
+
+        def listed() -> bool:
+            return "external-demo/" in client.get(url).raise_for_status().text
+
+        with httpx.Client() as client:
+            assert not listed()
+            for command, expected in (("touch", True), ("rm", False)):
+                run("docker", "exec", container.container_id, command, package)
+                deadline = time.monotonic() + 5
+                while listed() != expected:
+                    if time.monotonic() >= deadline:
+                        pytest.fail(f"Index did not update after {command}")
+                    time.sleep(0.1)
+
     def test_expected_server(self, container: ContainerInfo) -> None:
         """Ensure we run the server we think we're running."""
         resp = httpx.get(f"http://localhost:{container.port}")
