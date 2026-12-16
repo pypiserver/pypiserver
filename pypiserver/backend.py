@@ -146,7 +146,14 @@ class SimpleFileBackend(Backend):
         return itertools.chain.from_iterable(listdir(r) for r in self.roots)
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
-        write_file(stream, self.roots[0].joinpath(filename))
+        _validate_filename(filename)
+        root = self.roots[0].resolve()
+        target = (root / filename).resolve()
+        if target.parent != root:
+            raise ValueError(
+                f"Package path escapes repository root: {filename!r}"
+            )
+        write_file(stream, target)
 
     def remove_package(self, pkg: PkgFile) -> None:
         if pkg.fn is not None:
@@ -288,6 +295,16 @@ def with_digester(func: PkgFunc) -> PkgFunc:
     return t.cast(PkgFunc, add_digester_method)
 
 
+def _validate_filename(filename: str) -> None:
+    if (
+        not filename
+        or filename in (".", "..")
+        or "/" in filename
+        or "\\" in filename
+    ):
+        raise ValueError(f"Invalid package filename: {filename!r}")
+
+
 class BackendProxy(IBackend):
     def __init__(self, wraps: Backend):
         self.backend = wraps
@@ -307,14 +324,14 @@ class BackendProxy(IBackend):
         return self.backend.get_projects()
 
     def exists(self, filename: str) -> bool:
-        assert "/" not in filename
+        _validate_filename(filename)
         return self.backend.exists(filename)
 
     def package_count(self) -> int:
         return self.backend.package_count()
 
     def add_package(self, filename: str, fh: t.BinaryIO) -> None:
-        assert "/" not in filename
+        _validate_filename(filename)
         return self.backend.add_package(filename, fh)
 
     def remove_package(self, pkg: PkgFile) -> None:
