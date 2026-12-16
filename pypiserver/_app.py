@@ -152,6 +152,25 @@ def remove_pkg():
 Upload = namedtuple("Upload", "pkg sig")
 
 
+def _raise_package_exists_error(filename: str) -> None:
+    log.warning(
+        f"Cannot upload {filename!r} since it already exists! \n"
+        "  You may start server with `--overwrite` option. "
+    )
+
+    http_code = 409
+    # twine 1.7.0+ expects status 400 to match compatibility with pypi.org
+    # see: https://github.com/pypa/twine/issues/1265
+    if "twine" in request.headers.get("User-Agent", ""):
+        http_code = 400
+
+    raise HTTPError(
+        http_code,
+        f"Package {filename!r} already exists!\n"
+        "  You may start server with `--overwrite` option.",
+    )
+
+
 def file_upload():
     ufiles = Upload._make(
         request.files.get(f, None) for f in ("content", "gpg_signature")
@@ -177,24 +196,14 @@ def file_upload():
             raise HTTPError(400, f"Bad filename: {uf.raw_filename}")
 
         if not config.overwrite and config.backend.exists(uf.raw_filename):
-            log.warning(
-                f"Cannot upload {uf.raw_filename!r} since it already exists! \n"
-                "  You may start server with `--overwrite` option. "
-            )
+            _raise_package_exists_error(uf.raw_filename)
 
-            http_code = 409
-            # twine 1.7.0+ expects status 400 to match compatibility with pypi.org
-            # see: https://github.com/pypa/twine/issues/1265
-            if "twine" in request.headers.get("User-Agent", ""):
-                http_code = 400
-
-            raise HTTPError(
-                http_code,
-                f"Package {uf.raw_filename!r} already exists!\n"
-                "  You may start server with `--overwrite` option.",
-            )
-
-        config.backend.add_package(uf.raw_filename, uf.file)
+        try:
+            config.backend.add_package(uf.raw_filename, uf.file)
+        except FileExistsError:
+            if not config.overwrite:
+                _raise_package_exists_error(uf.raw_filename)
+            raise
         if request.auth:
             user = request.auth[0]
         else:
