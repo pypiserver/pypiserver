@@ -194,7 +194,10 @@ def file_upload():
                 "  You may start server with `--overwrite` option.",
             )
 
-        config.backend.add_package(uf.raw_filename, uf.file)
+        try:
+            config.backend.add_package(uf.raw_filename, uf.file)
+        except ValueError as exc:
+            raise HTTPError(400, str(exc))
         if request.auth:
             user = request.auth[0]
         else:
