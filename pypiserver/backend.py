@@ -6,7 +6,7 @@ import hashlib
 import itertools
 import logging
 import os
-import tempfile
+import secrets
 import typing as t
 from pathlib import Path
 
@@ -209,9 +209,31 @@ class CachingFileBackend(SimpleFileBackend):
 
 _LINK_UNSUPPORTED_ERRNOS = frozenset(
     code
-    for name in ("EPERM", "EACCES", "ENOTSUP", "EOPNOTSUPP", "EXDEV")
+    for name in (
+        "EPERM",
+        "EACCES",
+        "ENOTSUP",
+        "EOPNOTSUPP",
+        "ENOSYS",
+        "EXDEV",
+    )
     if (code := getattr(errno, name, None)) is not None
 )
+
+
+def _open_staged_temp_file(directory: Path) -> tuple[int, Path]:
+    """Create a hidden sibling temp file respecting the process umask."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(100):
+        tmp_path = directory / f".pypiserver-{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(tmp_path, flags, 0o666)
+        except FileExistsError:
+            continue
+        return fd, tmp_path
+    raise FileExistsError(
+        f"Could not allocate a unique temporary file in {directory}"
+    )
 
 
 def _write_file_exclusive(
@@ -221,14 +243,14 @@ def _write_file_exclusive(
     existing file. Stages the upload in a hidden sibling file so readers never
     observe a partially written package, then links it into place atomically.
     """
-    fd, tmp_name = tempfile.mkstemp(
-        dir=destination.parent,
-        prefix=f".{destination.name}.",
-        suffix=".tmp",
-    )
-    tmp_path = Path(tmp_name)
+    fd, tmp_path = _open_staged_temp_file(destination.parent)
     try:
-        with os.fdopen(fd, "wb") as tmp_file:
+        try:
+            tmp_file = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with tmp_file:
             for chunk in iter(lambda: fh.read(chunk_size), b""):
                 tmp_file.write(chunk)
         try:

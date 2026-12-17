@@ -1,6 +1,7 @@
 import errno
 import io
 import os
+import stat
 import threading
 from pathlib import Path
 
@@ -115,3 +116,25 @@ def test_write_file_no_overwrite_fallback_when_hardlink_unsupported(
 
     assert dest.read_bytes() == b"first-upload"
     assert [p.name for p in tmp_path.iterdir()] == ["pkg-1.0.tar.gz"]
+
+
+def test_write_file_no_overwrite_matches_default_file_mode(tmp_path):
+    overwrite_dest = tmp_path / "pkg_overwrite-1.0.tar.gz"
+    exclusive_dest = tmp_path / "pkg_exclusive-1.0.tar.gz"
+
+    write_file(io.BytesIO(b"a"), overwrite_dest, overwrite=True)
+    write_file(io.BytesIO(b"b"), exclusive_dest, overwrite=False)
+
+    assert stat.S_IMODE(exclusive_dest.stat().st_mode) == stat.S_IMODE(
+        overwrite_dest.stat().st_mode
+    )
+
+
+def test_write_file_no_overwrite_long_filename(tmp_path):
+    long_name = f"{'a' * 235}-1.0.tar.gz"
+    assert len(long_name) == 246
+    dest = tmp_path / long_name
+
+    write_file(io.BytesIO(b"payload"), dest, overwrite=False)
+    assert dest.read_bytes() == b"payload"
+    assert [p.name for p in tmp_path.iterdir()] == [long_name]
