@@ -1,9 +1,12 @@
 import abc
+import contextlib
+import errno
 import functools
 import hashlib
 import itertools
 import logging
 import os
+import secrets
 import typing as t
 from pathlib import Path
 
@@ -140,13 +143,18 @@ class Backend(IBackend, abc.ABC):
 class SimpleFileBackend(Backend):
     def __init__(self, config: "Configuration"):
         super().__init__(config)
+        self._config = config
         self.roots = [Path(root).resolve() for root in config.roots]
 
     def get_all_packages(self) -> t.Iterable[PkgFile]:
         return itertools.chain.from_iterable(listdir(r) for r in self.roots)
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
-        write_file(stream, self.roots[0].joinpath(filename))
+        write_file(
+            stream,
+            self.roots[0].joinpath(filename),
+            overwrite=bool(getattr(self._config, "overwrite", True)),
+        )
 
     def remove_package(self, pkg: PkgFile) -> None:
         if pkg.fn is not None:
@@ -199,16 +207,92 @@ class CachingFileBackend(SimpleFileBackend):
         )
 
 
-def write_file(fh: t.BinaryIO, destination: PathLike) -> None:
+_LINK_UNSUPPORTED_ERRNOS = frozenset(
+    code
+    for name in (
+        "EPERM",
+        "EACCES",
+        "ENOTSUP",
+        "EOPNOTSUPP",
+        "ENOSYS",
+        "EXDEV",
+    )
+    if (code := getattr(errno, name, None)) is not None
+)
+
+
+def _open_staged_temp_file(directory: Path) -> tuple[int, Path]:
+    """Create a hidden sibling temp file respecting the process umask."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+    for _ in range(100):
+        tmp_path = directory / f".pypiserver-{secrets.token_hex(8)}.tmp"
+        try:
+            fd = os.open(tmp_path, flags, 0o666)
+        except FileExistsError:
+            continue
+        return fd, tmp_path
+    raise FileExistsError(
+        f"Could not allocate a unique temporary file in {directory}"
+    )
+
+
+def _write_file_exclusive(
+    fh: t.BinaryIO, destination: Path, chunk_size: int
+) -> None:
+    """Write ``fh`` to ``destination`` atomically without overwriting an
+    existing file. Stages the upload in a hidden sibling file so readers never
+    observe a partially written package, then links it into place atomically.
+    """
+    fd, tmp_path = _open_staged_temp_file(destination.parent)
+    try:
+        try:
+            tmp_file = os.fdopen(fd, "wb")
+        except BaseException:
+            os.close(fd)
+            raise
+        with tmp_file:
+            for chunk in iter(lambda: fh.read(chunk_size), b""):
+                tmp_file.write(chunk)
+        try:
+            os.link(tmp_path, destination)
+        except FileExistsError:
+            raise
+        except OSError as exc:
+            if exc.errno not in _LINK_UNSUPPORTED_ERRNOS:
+                raise
+            # Fall back to O_CREAT | O_EXCL when hard links are unsupported.
+            with open(destination, "xb") as dest:
+                try:
+                    with open(tmp_path, "rb") as src:
+                        for chunk in iter(lambda: src.read(chunk_size), b""):
+                            dest.write(chunk)
+                except BaseException:
+                    dest.close()
+                    with contextlib.suppress(OSError):
+                        destination.unlink()
+                    raise
+    finally:
+        with contextlib.suppress(OSError):
+            tmp_path.unlink()
+
+
+def write_file(
+    fh: t.BinaryIO, destination: PathLike, *, overwrite: bool = True
+) -> None:
     """write a byte stream into a destination file. Writes are chunked to reduce
-    the memory footprint
+    the memory footprint. When ``overwrite`` is False, the file is created
+    atomically and ``FileExistsError`` is raised if ``destination`` already
+    exists.
     """
     chunk_size = 2**20  # 1 MB
     offset = fh.tell()
     try:
-        with open(destination, "wb") as dest:
-            for chunk in iter(lambda: fh.read(chunk_size), b""):
-                dest.write(chunk)
+        if overwrite:
+            with open(destination, "wb") as dest:
+                for chunk in iter(lambda: fh.read(chunk_size), b""):
+                    dest.write(chunk)
+        else:
+            _write_file_exclusive(fh, Path(destination), chunk_size)
     finally:
         fh.seek(offset)
 

@@ -603,6 +603,38 @@ def test_upload_conflict_on_existing_for_twine_compatibility(root, testapp):
 
 
 @pytest.mark.parametrize(
+    "headers,expected_status",
+    [
+        ({}, 409),
+        ({"User-Agent": "twine/6.0.0"}, 400),
+    ],
+)
+def test_upload_toctou_race_respects_no_overwrite(
+    root, testapp, monkeypatch, headers, expected_status
+):
+    """Even if exists() returns False before write (TOCTOU race), the
+    no-overwrite policy must still reject the conflicting upload and keep the
+    original file intact."""
+    package = "foo_bar-1.0.tar.gz"
+    original = b"original-package-bytes"
+    root.join(package).write_binary(original)
+
+    # Simulate two uploads passing exists() before either writes.
+    monkeypatch.setattr(_app.config.backend, "exists", lambda _filename: False)
+
+    resp = testapp.post(
+        "/",
+        params={":action": "file_upload"},
+        upload_files=[("content", package, b"attacker-replacement")],
+        headers=headers,
+        status=expected_status,
+    )
+    assert resp.status_int == expected_status
+    assert "Package 'foo_bar-1.0.tar.gz' already exists!" in unescape(resp.text)
+    assert root.join(package).read_binary() == original
+
+
+@pytest.mark.parametrize(
     "package", [f[0] for f in files if f[1] and "/" not in f[0]]
 )
 def test_upload_with_signature(package, root, testapp):
