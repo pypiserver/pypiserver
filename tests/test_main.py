@@ -247,6 +247,15 @@ def test_dot_password_without_auth_list(main, monkeypatch):
     assert main.app._pypiserver_config.authenticate == []
 
 
+@pytest.mark.parametrize(
+    "flags, stable_only",
+    [([], True), (["-u"], False), (["--allow-unstable"], False)],
+)
+def test_update_allow_unstable(main, flags, stable_only):
+    __main__.main(["update", *flags, str(THIS_DIR)])
+    assert main.update_kwargs["stable_only"] is stable_only
+
+
 def test_blacklist_file(main):
     """
     Test that calling the app with the --blacklist-file argument does not

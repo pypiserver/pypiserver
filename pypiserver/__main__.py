@@ -148,7 +148,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             config.roots,
             config.download_directory,
             dry_run=not config.execute,
-            stable_only=config.allow_unstable,
+            stable_only=not config.allow_unstable,
             ignorelist=config.ignorelist,
         )
         return
