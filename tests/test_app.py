@@ -602,6 +602,54 @@ def test_upload_conflict_on_existing_for_twine_compatibility(root, testapp):
     assert "Package 'foo_bar-1.0.tar.gz' already exists!" in unescape(resp.text)
 
 
+def test_upload_conflict_when_exists_check_loses_race(
+    root, testapp, monkeypatch
+):
+    from pypiserver import _app
+
+    package = "foo_bar-1.0.tar.gz"
+    target = root.join(package)
+    target.write_binary(b"winner-payload")
+
+    # Simulate the TOCTOU window where exists() returned False before another
+    # concurrent request created the destination file.
+    monkeypatch.setattr(_app.config.backend, "exists", lambda _fn: False)
+
+    resp = testapp.post(
+        "/",
+        params={":action": "file_upload"},
+        upload_files=[("content", package, b"loser-payload")],
+        status=409,
+    )
+
+    assert resp.status_int == 409
+    assert "Package 'foo_bar-1.0.tar.gz' already exists!" in unescape(resp.text)
+    assert target.read_binary() == b"winner-payload"
+
+
+def test_upload_conflict_when_exists_check_loses_race_twine(
+    root, testapp, monkeypatch
+):
+    from pypiserver import _app
+
+    package = "foo_bar-1.0.tar.gz"
+    target = root.join(package)
+    target.write_binary(b"winner-payload")
+
+    monkeypatch.setattr(_app.config.backend, "exists", lambda _fn: False)
+
+    resp = testapp.post(
+        "/",
+        params={":action": "file_upload"},
+        upload_files=[("content", package, b"loser-payload")],
+        headers={"User-Agent": "twine"},
+        status=400,
+    )
+
+    assert resp.status_int == 400
+    assert target.read_binary() == b"winner-payload"
+
+
 @pytest.mark.parametrize(
     "package", [f[0] for f in files if f[1] and "/" not in f[0]]
 )
