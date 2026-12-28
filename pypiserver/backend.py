@@ -140,13 +140,18 @@ class Backend(IBackend, abc.ABC):
 class SimpleFileBackend(Backend):
     def __init__(self, config: "Configuration"):
         super().__init__(config)
+        self._config = config
         self.roots = [Path(root).resolve() for root in config.roots]
 
     def get_all_packages(self) -> t.Iterable[PkgFile]:
         return itertools.chain.from_iterable(listdir(r) for r in self.roots)
 
     def add_package(self, filename: str, stream: t.BinaryIO) -> None:
-        write_file(stream, self.roots[0].joinpath(filename))
+        write_file(
+            stream,
+            self.roots[0].joinpath(filename),
+            overwrite=bool(self._config.overwrite),
+        )
 
     def remove_package(self, pkg: PkgFile) -> None:
         if pkg.fn is not None:
@@ -199,16 +204,44 @@ class CachingFileBackend(SimpleFileBackend):
         )
 
 
-def write_file(fh: t.BinaryIO, destination: PathLike) -> None:
+def write_file(
+    fh: t.BinaryIO, destination: PathLike, *, overwrite: bool = True
+) -> None:
     """write a byte stream into a destination file. Writes are chunked to reduce
-    the memory footprint
+    the memory footprint. When overwrite is False, creation uses O_CREAT|O_EXCL
+    so concurrent writers cannot replace an existing package file.
     """
     chunk_size = 2**20  # 1 MB
     offset = fh.tell()
+    created_exclusively = False
     try:
-        with open(destination, "wb") as dest:
-            for chunk in iter(lambda: fh.read(chunk_size), b""):
-                dest.write(chunk)
+        if overwrite:
+            dest_cm: t.BinaryIO = open(destination, "wb")
+        else:
+            flags = (
+                os.O_WRONLY
+                | os.O_CREAT
+                | os.O_EXCL
+                | getattr(os, "O_BINARY", 0)
+            )
+            fd = os.open(destination, flags, 0o666)
+            created_exclusively = True
+            try:
+                dest_cm = os.fdopen(fd, "wb")
+            except Exception:
+                os.close(fd)
+                raise
+        try:
+            with dest_cm as dest:
+                for chunk in iter(lambda: fh.read(chunk_size), b""):
+                    dest.write(chunk)
+        except Exception:
+            if created_exclusively:
+                try:
+                    os.unlink(destination)
+                except OSError:
+                    pass
+            raise
     finally:
         fh.seek(offset)
 
