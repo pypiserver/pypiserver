@@ -39,6 +39,7 @@ import hashlib
 import io
 import logging
 import pathlib
+import os
 import re
 import sys
 import textwrap
@@ -959,6 +960,22 @@ class Config:
                 raise
 
         if parsed.cmd == "run":
+            # If the user enabled overwrite, ensure we can write to the directory.
+            # Otherwise, perform read-only check (skip write/execute tests).
+            if not parsed.overwrite:
+                # Check readability of package directories
+                for pkg_dir in parsed.package_directory:
+                    if not os.access(pkg_dir, os.R_OK):
+                        sys.exit(f"pypiserver user must have read access to {pkg_dir}")
+            else:
+                # Check readability, writability, and execute/search permissions
+                for pkg_dir in parsed.package_directory:
+                    if not (os.access(pkg_dir, os.R_OK | os.W_OK | os.X_OK)):
+                        sys.exit(
+                            f"Cannot start pypiserver: pypiserver user (UID {os.getuid()}) "
+                            f"or pypiserver group (GID {os.getgid()}) must have "
+                            f"read/write/execute access to {pkg_dir}"
+                        )
             return RunConfig.from_namespace(parsed)
         if parsed.cmd == "update":
             return UpdateConfig.from_namespace(parsed)
