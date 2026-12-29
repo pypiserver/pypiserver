@@ -633,6 +633,24 @@ def test_upload_badFilename(package, root, testapp):
     assert f"Bad filename: {package}" in resp.text
 
 
+def test_upload_overwrite_symlink_escape_returns_400(root, tmpdir, monkeypatch):
+    outside = tmpdir.join("outside.tar.gz")
+    outside.write("original")
+    os.symlink(str(outside), str(root.join("demo-1.0.tar.gz")))
+    monkeypatch.setattr(_app.config, "overwrite", True)
+    testapp = webtest.TestApp(_app.app)
+
+    resp = testapp.post(
+        "/",
+        params={":action": "file_upload"},
+        upload_files=[("content", "demo-1.0.tar.gz", b"new-bytes")],
+        expect_errors=1,
+    )
+    assert resp.status == "400 Bad Request"
+    assert "escapes repository root" in resp.text
+    assert outside.read() == "original"
+
+
 @pytest.mark.parametrize(
     "pkgs,matches",
     [
