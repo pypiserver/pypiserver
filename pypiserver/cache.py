@@ -19,6 +19,8 @@ except ImportError:
     ENABLE_CACHING = False
 
 if t.TYPE_CHECKING:
+    from watchdog.observers.api import BaseObserver
+
     from pypiserver.core import PkgFile
 
 
@@ -54,8 +56,7 @@ class CacheManager:
         # We assume that the hash_algo value will never be erased
         self.digest_cache = {}
 
-        self.observer = Observer()
-        self.observer.start()
+        self.observer: t.Optional[BaseObserver] = None
 
         # Directories being watched
         self.watched = set()
@@ -107,9 +108,16 @@ class CacheManager:
             cache[fpath] = v
             return v
 
-    def _watch(self, root: str):
-        self.watched.add(root)
+    def _watch(self, root: str) -> None:
+        # Gunicorn can fork after creating the app. Start the observer in
+        # the worker that uses it, while the caller holds watch_lock.
+        if self.observer is None:
+            observer = Observer()
+            observer.start()
+            self.observer = observer
+
         self.observer.schedule(_EventHandler(self, root), root, recursive=True)
+        self.watched.add(root)
 
     def invalidate_root_cache(self, root: t.Union[Path, str]):
         with self.listdir_lock:
