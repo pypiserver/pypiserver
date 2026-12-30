@@ -4,6 +4,8 @@ Changelog
 3.0.0 (tbd)
 -----------
 
+- FIX: reject cross-site browser requests to the update endpoint (#761)
+
 2.4.3 (2026-11-08)
 --------------------------
 

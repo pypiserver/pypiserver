@@ -149,6 +149,27 @@ def remove_pkg():
         config.backend.remove_package(pkg)
 
 
+def _is_cross_site_request():
+    """Return whether browser metadata marks this POST as cross-site."""
+    fetch_site = request.headers.get("Sec-Fetch-Site", "").lower()
+    if fetch_site in ("cross-site", "same-site"):
+        return True
+    if fetch_site in ("same-origin", "none"):
+        return False
+
+    # Older browsers may not send Fetch Metadata.  In that case, use the
+    # Origin (or Referer as a fallback) when one is available.  Command-line
+    # clients such as twine normally send neither header.
+    source = request.headers.get("Origin") or request.headers.get("Referer")
+    if not source:
+        return False
+    if source == "null":
+        return True
+    source_host = urlparse(source).hostname
+    request_host = urlparse(request.url).hostname
+    return not source_host or source_host.lower() != request_host.lower()
+
+
 Upload = namedtuple("Upload", "pkg sig")
 
 
@@ -205,6 +226,8 @@ def file_upload():
 @app.post("/")
 @auth("update")
 def update():
+    if _is_cross_site_request():
+        raise HTTPError(403, "Cross-site update requests are not allowed")
     try:
         action = request.forms[":action"]
     except KeyError:
