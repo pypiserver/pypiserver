@@ -90,24 +90,39 @@ AUTO_SERVER_IMPORTS = (
 )
 
 
+class ServerName(str, enum.Enum):
+    """Bottle server names. A str mixin (not StrEnum) to keep Python 3.10."""
+
+    WAITRESS = "waitress"
+    PASTE = "paste"
+    TWISTED = "twisted"
+    CHERRYPY = "cherrypy"
+    CHEROOT = "cheroot"
+    WSGIREF = "wsgiref"
+    GUNICORN = "gunicorn"
+
+    def __str__(self) -> str:
+        return self.value
+
+
 # The bottle server name for each server that "auto" may pick.
-AUTO_SERVER_NAMES = {
-    AutoServer.Waitress: "waitress",
-    AutoServer.PasteServer: "paste",
-    AutoServer.Twisted: "twisted",
-    AutoServer.CherryPy: "cherrypy",
-    AutoServer.Cheroot: "cheroot",
-    AutoServer.WsgiRef: "wsgiref",
+AUTO_SERVER_NAMES: dict[AutoServer, ServerName] = {
+    AutoServer.Waitress: ServerName.WAITRESS,
+    AutoServer.PasteServer: ServerName.PASTE,
+    AutoServer.Twisted: ServerName.TWISTED,
+    AutoServer.CherryPy: ServerName.CHERRYPY,
+    AutoServer.Cheroot: ServerName.CHEROOT,
+    AutoServer.WsgiRef: ServerName.WSGIREF,
 }
 
 # The keyword argument each server takes for its worker thread count. Servers
 # that aren't listed here don't let us set one.
-SERVER_THREADS_KWARGS = {
-    "waitress": "threads",
-    "paste": "threadpool_workers",
-    "cherrypy": "numthreads",
-    "cheroot": "numthreads",
-    "gunicorn": "threads",
+SERVER_THREADS_KWARGS: dict[ServerName, str] = {
+    ServerName.WAITRESS: "threads",
+    ServerName.PASTE: "threadpool_workers",
+    ServerName.CHERRYPY: "numthreads",
+    ServerName.CHEROOT: "numthreads",
+    ServerName.GUNICORN: "threads",
 }
 
 
@@ -210,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     app = pypiserver.app_from_config(config)
     app = pypiserver.setup_routes_from_config(app, config)
 
-    if config.server_method == "gunicorn":
+    if config.server_method == ServerName.GUNICORN:
         # When bottle runs gunicorn, gunicorn tries to pull its arguments from
         # sys.argv. Because pypiserver's arguments don't match gunicorn's,
         # this leads to errors.
