@@ -9,7 +9,13 @@ import sys
 import pytest
 
 from pypiserver.backend import SimpleFileBackend, BackendProxy
-from pypiserver.config import DEFAULTS, Config, RunConfig, UpdateConfig
+from pypiserver.config import (
+    DEFAULTS,
+    Config,
+    RunConfig,
+    UpdateConfig,
+    package_directory_arg,
+)
 
 FILE_DIR = pathlib.Path(__file__).parent.resolve()
 
@@ -837,3 +843,14 @@ def test_auther_bad_htpasswd_hash(tmp_path: pathlib.Path, caplog) -> None:
     # Users with valid hashes keep working.
     assert conf.auther(HTPASS_TEST_USER, HTPASS_TEST_PASS) is True
     assert not conf.auther(HTPASS_TEST_USER, "wrong")
+
+
+def test_package_directory_readonly(tmp_path: pathlib.Path) -> None:
+    """Read-only package directory is allowed."""
+    pkg_dir = tmp_path / "packages"
+    pkg_dir.mkdir()
+    pkg_dir.chmod(0o555)
+    try:
+        assert package_directory_arg(str(pkg_dir)) == pkg_dir.resolve()
+    finally:
+        pkg_dir.chmod(0o755)
