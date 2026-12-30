@@ -4,6 +4,8 @@ Changelog
 3.0.0 (tbd)
 -----------
 
+- FIX: check doc uploads without reading them into memory (#762).
+
 2.4.3 (2026-11-08)
 --------------------------
 

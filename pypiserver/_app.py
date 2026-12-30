@@ -5,7 +5,6 @@ import re
 import xmlrpc.client as xmlrpclib
 import zipfile
 from collections import defaultdict, namedtuple
-from io import BytesIO
 from json import dumps
 from urllib.parse import quote, urljoin, urlparse
 from xml.parsers.expat import ExpatError
@@ -127,12 +126,17 @@ def doc_upload():
         content = request.files["content"]
     except KeyError:
         raise HTTPError(400, "Missing 'content' file-field!")
-    zip_data = content.file.read()
+    # ZipFile only needs the central directory, so check the upload in place
+    # instead of reading the whole file into memory.
     try:
-        zf = zipfile.ZipFile(BytesIO(zip_data))
-        zf.getinfo("index.html")
-    except Exception:
+        with zipfile.ZipFile(content.file) as zf:
+            zf.getinfo("index.html")
+    except zipfile.BadZipFile:
         raise HTTPError(400, "not a zip file")
+    except KeyError:
+        raise HTTPError(400, "missing index.html")
+    except Exception:
+        raise HTTPError(400, "processing the archive failed unexpectedly")
 
 
 def remove_pkg():

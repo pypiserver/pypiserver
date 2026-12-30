@@ -1,9 +1,11 @@
 #! /usr/bin/env py.test
 
 # Builtin imports
+import io
 import os
 import pathlib
 import xmlrpc.client as xmlrpclib
+import zipfile
 from html import unescape
 from urllib.parse import urlparse
 
@@ -790,6 +792,71 @@ def test_rpc_rejects_unsafe_or_invalid_xml(testapp, payload):
         expect_errors=True,
     )
     assert resp.status_int == 400
+
+
+def _zip_bytes(names):
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        for name in names:
+            zf.writestr(name, "<html></html>")
+    return buf.getvalue()
+
+
+@pytest.mark.parametrize(
+    "content, status, message",
+    [
+        (_zip_bytes(["index.html", "page.html"]), 200, ""),
+        (_zip_bytes(["page.html"]), 400, "missing index.html"),
+        (_zip_bytes(["index.html/"]), 400, "missing index.html"),
+        (b"not a zip", 400, "not a zip file"),
+    ],
+)
+def test_doc_upload(testapp, content, status, message):
+    resp = testapp.post(
+        "/",
+        params={":action": "doc_upload"},
+        upload_files=[("content", "docs.zip", content)],
+        expect_errors=True,
+    )
+    assert resp.status_int == status
+    assert message in resp.text
+
+
+def test_doc_upload_does_not_read_whole_file(testapp, monkeypatch):
+    """The zip check reads the upload in place, not all at once (#762)."""
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("index.html", "<html></html>")
+        zf.writestr("big.bin", os.urandom(1024 * 1024))
+    content = buf.getvalue()
+
+    bytes_read = []
+
+    class CountingReader:
+        def __init__(self, file):
+            self._file = file
+
+        def read(self, *args):
+            data = self._file.read(*args)
+            bytes_read.append(len(data))
+            return data
+
+        def __getattr__(self, name):
+            return getattr(self._file, name)
+
+    real_init = bottle_wrapper.FileUpload.__init__
+
+    def counting_init(self, fileobj, *args, **kwargs):
+        real_init(self, CountingReader(fileobj), *args, **kwargs)
+
+    monkeypatch.setattr(bottle_wrapper.FileUpload, "__init__", counting_init)
+    resp = testapp.post(
+        "/",
+        params={":action": "doc_upload"},
+        upload_files=[("content", "docs.zip", content)],
+    )
+    assert resp.status_int == 200
+    assert sum(bytes_read) < len(content) // 10
 
 
 class TestRemovePkg:
