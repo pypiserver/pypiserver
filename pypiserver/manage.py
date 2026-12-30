@@ -5,6 +5,7 @@ from __future__ import absolute_import, print_function, unicode_literals
 import itertools
 import json
 import os
+import pathlib
 import sys
 from collections.abc import Generator, Iterable, Sequence, ValuesView
 from pathlib import Path
@@ -17,7 +18,7 @@ from packaging.version import parse as packaging_parse
 
 from .backend import listdir
 from .core import PkgFile
-from .pkg_helpers import normalize_pkgname, parse_version
+from .pkg_helpers import YANKED_SUFFIX, normalize_pkgname, parse_version
 
 
 def is_stable_version(pversion: Sequence[str]) -> bool:
@@ -198,6 +199,40 @@ def update(
     need_update = find_updates(pkgset, stable_only=stable_only)
     for pkg in sorted(need_update, key=lambda x: x.pkgname):
         update_package(pkg, destdir, dry_run=dry_run)
+
+
+def yank_file(package_file: pathlib.Path, reason: str) -> pathlib.Path:
+    """Write the PEP 592 marker for one package file.
+
+    The marker is named ``<filename>.yanked`` and sits next to the file.
+    Its content is the yank reason, which pip shows when the yanked file
+    is installed.
+    """
+    package_file = package_file.expanduser()
+    if not package_file.is_file():
+        raise FileNotFoundError(f"No such package file: {package_file}")
+    if package_file.name.endswith(YANKED_SUFFIX):
+        raise ValueError(f"Refusing to yank a marker file: {package_file}")
+
+    marker = package_file.with_name(package_file.name + YANKED_SUFFIX)
+    marker.write_text(reason)
+    return marker
+
+
+def unyank_file(package_file: pathlib.Path) -> bool:
+    """Remove the PEP 592 marker for one package file.
+
+    Returns True when a marker was removed and False when there was none.
+    """
+    package_file = package_file.expanduser()
+    if not package_file.is_file():
+        raise FileNotFoundError(f"No such package file: {package_file}")
+
+    marker = package_file.with_name(package_file.name + YANKED_SUFFIX)
+    if not marker.is_file():
+        return False
+    marker.unlink()
+    return True
 
 
 def update_all_packages(

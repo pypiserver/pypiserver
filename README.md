@@ -714,6 +714,13 @@ by **pip** when the yanked file gets installed:
 echo "Broken metadata, please use 1.0.1" > ~/packages/mypackage-1.0.0.tar.gz.yanked
 ```
 
+The same marker can be written and removed from the command line:
+
+```shell
+pypi-server yank ~/packages/mypackage-1.0.0.tar.gz --reason "Broken metadata, please use 1.0.1"
+pypi-server unyank ~/packages/mypackage-1.0.0.tar.gz
+```
+
 Each marker applies to exactly one file, so yanking a whole release means
 creating a marker for each of its wheels and sdists. Delete the marker
 to un-yank the file. Marker files are never listed as packages.

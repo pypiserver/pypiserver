@@ -18,9 +18,39 @@ from pypiserver.manage import (
     filter_stable_releases,
     filter_latest_pkgs,
     is_stable_version,
+    unyank_file,
     update_package,
     update_all_packages,
+    yank_file,
 )
+
+
+def test_yank_and_unyank_file(tmp_path):
+    package = tmp_path / "mypackage-1.0.0.tar.gz"
+    package.write_bytes(b"package")
+
+    marker = yank_file(package, "Broken metadata, please use 1.0.1")
+
+    assert marker == package.with_name(package.name + ".yanked")
+    assert marker.read_text() == "Broken metadata, please use 1.0.1"
+    assert unyank_file(package) is True
+    assert not marker.exists()
+    assert unyank_file(package) is False
+
+
+def test_yank_file_requires_a_package(tmp_path):
+    missing = tmp_path / "missing-1.0.0.tar.gz"
+    with pytest.raises(FileNotFoundError):
+        yank_file(missing, "")
+    with pytest.raises(FileNotFoundError):
+        unyank_file(missing)
+
+
+def test_yank_file_refuses_a_marker(tmp_path):
+    marker = tmp_path / "mypackage-1.0.0.tar.gz.yanked"
+    marker.write_text("")
+    with pytest.raises(ValueError):
+        yank_file(marker, "again")
 
 
 def touch_files(root, files):
