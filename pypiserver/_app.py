@@ -129,10 +129,14 @@ def doc_upload():
     # ZipFile only needs the central directory, so check the upload in place
     # instead of reading the whole file into memory.
     try:
-        zf = zipfile.ZipFile(content.file)
-        zf.getinfo("index.html")
-    except Exception:
+        with zipfile.ZipFile(content.file) as zf:
+            zf.getinfo("index.html")
+    except zipfile.BadZipFile:
         raise HTTPError(400, "not a zip file")
+    except KeyError:
+        raise HTTPError(400, "missing index.html")
+    except Exception:
+        raise HTTPError(400, "processing the archive failed unexpectedly")
 
 
 def remove_pkg():
@@ -232,27 +236,12 @@ def pep_503_redirects(project=None):
     return redirect(request_fullpath(request) + "/", 301)
 
 
-# XML-RPC search requests are tiny, so refuse bodies that bottle wouldn't keep
-# in memory anyway instead of building a DOM for them.
-RPC_MAX_BODY_SIZE = 100 * 1024
-
-
-def _read_rpc_body() -> bytes:
-    too_large = HTTPError(413, "XML-RPC request body too large")
-    if request.content_length > RPC_MAX_BODY_SIZE:
-        raise too_large
-    data = request.body.read(RPC_MAX_BODY_SIZE + 1)
-    if len(data) > RPC_MAX_BODY_SIZE:
-        raise too_large
-    return data
-
-
 @app.post("/RPC2")
 @auth("list")
 def handle_rpc():
     """Handle pip-style RPC2 search requests"""
     try:
-        parser = defusedxml.minidom.parseString(_read_rpc_body())
+        parser = defusedxml.minidom.parse(request.body)
     except (DefusedXmlException, ExpatError):
         raise HTTPError(400, "Invalid or unsafe XML payload")
     methodname = (

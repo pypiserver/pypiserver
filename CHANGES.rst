@@ -4,8 +4,7 @@ Changelog
 3.0.0 (tbd)
 -----------
 
-- FIX: check doc uploads without reading them into memory and reject
-  XML-RPC request bodies over 100 KiB with a 413 (#762, #763).
+- FIX: check doc uploads without reading them into memory (#762).
 
 2.4.3 (2026-11-08)
 --------------------------

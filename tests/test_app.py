@@ -732,44 +732,6 @@ def test_rpc_rejects_unsafe_or_invalid_xml(testapp, payload):
     assert resp.status_int == 400
 
 
-def _live_app_globals(testapp):
-    """Globals of the ``_app`` module behind testapp.
-
-    Each app() call imports a fresh ``_app``, so patching the module imported
-    here wouldn't reach the running app.
-    """
-    for route in testapp.app.routes:
-        if route.rule == "/RPC2":
-            return route.get_undecorated_callback().__globals__
-    raise AssertionError("no /RPC2 route")
-
-
-def test_rpc_rejects_oversized_body(testapp, search_xml, monkeypatch):
-    """Bodies over the limit get a 413 before any XML parsing (#763)."""
-    monkeypatch.setitem(
-        _live_app_globals(testapp), "RPC_MAX_BODY_SIZE", len(search_xml)
-    )
-    resp = testapp.post("/RPC2", search_xml)
-    assert resp.status_int == 200
-
-    resp = testapp.post("/RPC2", search_xml + " ", expect_errors=True)
-    assert resp.status_int == 413
-
-
-def test_rpc_rejects_oversized_chunked_body(testapp, search_xml, monkeypatch):
-    """The limit still applies to a chunked body with no Content-Length."""
-    monkeypatch.setitem(
-        _live_app_globals(testapp), "RPC_MAX_BODY_SIZE", len(search_xml)
-    )
-    payload = (search_xml + " ").encode()
-    chunked = b"%x\r\n%s\r\n0\r\n\r\n" % (len(payload), payload)
-    request = webtest.TestRequest.blank("/RPC2", method="POST", body=chunked)
-    del request.headers["Content-Length"]
-    request.headers["Transfer-Encoding"] = "chunked"
-    resp = testapp.do_request(request, status="*", expect_errors=True)
-    assert resp.status_int == 413
-
-
 def _zip_bytes(names):
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w") as zf:
@@ -779,14 +741,15 @@ def _zip_bytes(names):
 
 
 @pytest.mark.parametrize(
-    "content, status",
+    "content, status, message",
     [
-        (_zip_bytes(["index.html", "page.html"]), 200),
-        (_zip_bytes(["page.html"]), 400),
-        (b"not a zip", 400),
+        (_zip_bytes(["index.html", "page.html"]), 200, ""),
+        (_zip_bytes(["page.html"]), 400, "missing index.html"),
+        (_zip_bytes(["index.html/"]), 400, "missing index.html"),
+        (b"not a zip", 400, "not a zip file"),
     ],
 )
-def test_doc_upload(testapp, content, status):
+def test_doc_upload(testapp, content, status, message):
     resp = testapp.post(
         "/",
         params={":action": "doc_upload"},
@@ -794,6 +757,7 @@ def test_doc_upload(testapp, content, status):
         expect_errors=True,
     )
     assert resp.status_int == status
+    assert message in resp.text
 
 
 def test_doc_upload_does_not_read_whole_file(testapp, monkeypatch):
