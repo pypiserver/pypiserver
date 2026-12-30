@@ -501,6 +501,21 @@ _CONFIG_TEST_PARAMS: t.Tuple[ConfigTestCase, ...] = (
         exp_config_type=RunConfig,
         exp_config_values={"cache_control": 1900},
     ),
+    # threads
+    ConfigTestCase(
+        case="Run: threads unspecified",
+        args=["run"],
+        legacy_args=[],
+        exp_config_type=RunConfig,
+        exp_config_values={"threads": None},
+    ),
+    ConfigTestCase(
+        case="Run: threads specified",
+        args=["run", "--threads", "4"],
+        legacy_args=["--threads", "4"],
+        exp_config_type=RunConfig,
+        exp_config_values={"threads": 4},
+    ),
     # log-req-frmt
     ConfigTestCase(
         case="Run: log request format unspecified",
@@ -721,6 +736,14 @@ _CONFIG_ERROR_CASES = (
         )
         for val in ("/", "health", "/health!", "/:health", "/health?check=True")
     ),
+    *(
+        ConfigErrorCase(
+            case=f"Invalid thread count: {val}",
+            args=["run", "--threads", val],
+            exp_txt=f"Invalid thread count '{val}'",
+        )
+        for val in ("0", "-2", "two", "1.5")
+    ),
 )
 # pylint: disable=unsubscriptable-object
 CONFIG_ERROR_PARAMS = (i[1:] for i in _CONFIG_ERROR_CASES)
@@ -794,3 +817,23 @@ def test_argv_conf():
         assert conf.disable_fallback is True
     finally:
         sys.argv = orig_args
+
+
+def test_auther_bad_htpasswd_hash(tmp_path: pathlib.Path, caplog) -> None:
+    """A malformed hash denies that user instead of raising (#535)."""
+    pw_file = tmp_path / "htpasswd"
+    good_line = (FILE_DIR / "../fixtures/htpasswd.a.a").read_text().strip()
+    pw_file.write_text(
+        f"{good_line}\nbroken:$apr1$!0FWoV!!$ktvc1M9Jd8ino63jJiI5f1\n"
+    )
+    conf = Config.from_args(["run", "-P", str(pw_file), "-a", "update"])
+
+    with caplog.at_level("WARNING", logger="pypiserver.config"):
+        assert conf.auther("broken", "whatever") is False
+
+    assert "'broken'" in caplog.text
+    assert "!0FWoV" not in caplog.text
+    assert "whatever" not in caplog.text
+    # Users with valid hashes keep working.
+    assert conf.auther(HTPASS_TEST_USER, HTPASS_TEST_PASS) is True
+    assert not conf.auther(HTPASS_TEST_USER, "wrong")

@@ -90,6 +90,58 @@ AUTO_SERVER_IMPORTS = (
 )
 
 
+class ServerName(str, enum.Enum):
+    """Bottle server names. A str mixin (not StrEnum) to keep Python 3.10."""
+
+    WAITRESS = "waitress"
+    PASTE = "paste"
+    TWISTED = "twisted"
+    CHERRYPY = "cherrypy"
+    CHEROOT = "cheroot"
+    WSGIREF = "wsgiref"
+    GUNICORN = "gunicorn"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+# The bottle server name for each server that "auto" may pick.
+AUTO_SERVER_NAMES: dict[AutoServer, ServerName] = {
+    AutoServer.Waitress: ServerName.WAITRESS,
+    AutoServer.PasteServer: ServerName.PASTE,
+    AutoServer.Twisted: ServerName.TWISTED,
+    AutoServer.CherryPy: ServerName.CHERRYPY,
+    AutoServer.Cheroot: ServerName.CHEROOT,
+    AutoServer.WsgiRef: ServerName.WSGIREF,
+}
+
+# The keyword argument each server takes for its worker thread count. Servers
+# that aren't listed here don't let us set one.
+SERVER_THREADS_KWARGS: dict[ServerName, str] = {
+    ServerName.WAITRESS: "threads",
+    ServerName.PASTE: "threadpool_workers",
+    ServerName.CHERRYPY: "numthreads",
+    ServerName.CHEROOT: "numthreads",
+    ServerName.GUNICORN: "threads",
+}
+
+
+def threads_kwargs(server: str, threads: int | None) -> dict[str, int]:
+    """Get the keyword args that set the thread count for a server."""
+    if threads is None:
+        return {}
+    kwarg = SERVER_THREADS_KWARGS.get(server)
+    if kwarg is None:
+        log.warning(
+            "The '%s' server doesn't support setting a thread count, "
+            "ignoring --threads %s",
+            server,
+            threads,
+        )
+        return {}
+    return {kwarg: threads}
+
+
 def _can_import(name: str) -> bool:
     """Attempt to import a module. Return a bool indicating success."""
     try:
@@ -173,7 +225,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     app = pypiserver.app_from_config(config)
     app = pypiserver.setup_routes_from_config(app, config)
 
-    if config.server_method == "gunicorn":
+    if config.server_method == ServerName.GUNICORN:
         # When bottle runs gunicorn, gunicorn tries to pull its arguments from
         # sys.argv. Because pypiserver's arguments don't match gunicorn's,
         # this leads to errors.
@@ -189,6 +241,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         extra_kwargs = (
             wsgi_kwargs if expected_server is AutoServer.WsgiRef else {}
         )
+        extra_kwargs.update(
+            threads_kwargs(AUTO_SERVER_NAMES[expected_server], config.threads)
+        )
         log.debug(
             "Server 'auto' selected. Expecting bottle to run '%s'. "
             "Passing extra keyword args: %s",
@@ -197,6 +252,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         )
     else:
         extra_kwargs = wsgi_kwargs if config.server_method == "wsgiref" else {}
+        extra_kwargs.update(
+            threads_kwargs(config.server_method, config.threads)
+        )
         log.debug(
             "Running bottle with selected server '%s'", config.server_method
         )
