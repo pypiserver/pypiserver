@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import IO, Any
 from wsgiref.simple_server import WSGIRequestHandler
 
-from pypiserver.config import Config, UpdateConfig
+from pypiserver.config import Config, UpdateConfig, YankConfig
 
 log = logging.getLogger("pypiserver.main")
 
@@ -183,6 +183,25 @@ def main(argv: Sequence[str] | None = None) -> None:
         argv = sys.argv[1:]
 
     config = Config.from_args(argv)
+
+    if isinstance(config, YankConfig):
+        from pypiserver.manage import unyank_file, yank_file
+
+        try:
+            if config.cmd == "yank":
+                marker = yank_file(config.package_file, config.reason)
+                print(f"Yanked {config.package_file} ({marker.name})")
+            else:
+                removed = unyank_file(config.package_file)
+                if removed:
+                    print(f"Un-yanked {config.package_file}")
+                else:
+                    print(f"{config.package_file} was not yanked", file=sys.stderr)
+                    raise SystemExit(1)
+        except (FileNotFoundError, ValueError) as exc:
+            print(exc, file=sys.stderr)
+            raise SystemExit(1) from exc
+        return
 
     init_logging(
         level=config.log_level,

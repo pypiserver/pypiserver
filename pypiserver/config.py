@@ -596,6 +596,34 @@ def get_parser() -> argparse.ArgumentParser:
             "Allow updating to unstable versions (alpha, beta, rc, dev, etc.)"
         ),
     )
+    yank_parser = subparsers.add_parser(
+        "yank",
+        help=(
+            "Yank a package file (PEP 592). Writes a <file>.yanked marker "
+            "next to the file."
+        ),
+    )
+    yank_parser.add_argument(
+        "package_file",
+        type=pathlib.Path,
+        help="The package file to yank.",
+    )
+    yank_parser.add_argument(
+        "--reason",
+        default="",
+        help="Reason stored in the marker and shown by pip.",
+    )
+
+    unyank_parser = subparsers.add_parser(
+        "unyank",
+        help="Remove the PEP 592 yank marker from a package file.",
+    )
+    unyank_parser.add_argument(
+        "package_file",
+        type=pathlib.Path,
+        help="The package file to un-yank.",
+    )
+
     update_parser.add_argument(
         "--blacklist-file",
         "--ignorelist-file",
@@ -866,6 +894,25 @@ class RunConfig(_ConfigCommon):
         return auther
 
 
+class YankConfig:
+    """A config for the yank and unyank commands."""
+
+    def __init__(self, cmd: str, package_file: pathlib.Path, reason: str) -> None:
+        """Construct a YankConfig."""
+        self.cmd = cmd
+        self.package_file = package_file
+        self.reason = reason
+
+    @classmethod
+    def from_namespace(cls, namespace: argparse.Namespace) -> "YankConfig":
+        """Construct a YankConfig from an argparse namespace."""
+        return cls(
+            cmd=namespace.cmd,
+            package_file=namespace.package_file,
+            reason=getattr(namespace, "reason", ""),
+        )
+
+
 class UpdateConfig(_ConfigCommon):
     """A config for the Update command."""
 
@@ -898,7 +945,7 @@ class UpdateConfig(_ConfigCommon):
         }
 
 
-Configuration = t.Union[RunConfig, UpdateConfig]
+Configuration = t.Union[RunConfig, UpdateConfig, YankConfig]
 
 
 class Config:
@@ -989,6 +1036,8 @@ class Config:
             return RunConfig.from_namespace(parsed)
         if parsed.cmd == "update":
             return UpdateConfig.from_namespace(parsed)
+        if parsed.cmd in ("yank", "unyank"):
+            return YankConfig.from_namespace(parsed)
         raise SystemExit(parser.format_usage())
 
     @staticmethod
