@@ -212,6 +212,12 @@ def update_all_packages(
     )
 
     skip_packages = set(ignorelist or ())
+    print(
+        "WARNING: pypi-server update looks up every package name on pypi.org "
+        "and can replace a private package with a public release of the same "
+        "name. List private package names in --ignorelist-file.",
+        file=sys.stderr,
+    )
 
     packages = frozenset(
         [pkg for pkg in all_packages if pkg.pkgname not in skip_packages]

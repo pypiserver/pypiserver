@@ -632,7 +632,18 @@ pip install git+git://github.com/pypiserver/pypiserver.git
 
 The **pypi-server** command has the **update** command that searches for updates of
 available packages. It scans the package directory for available
-packages and searches on pypi.org for updates. Without further
+packages and searches on pypi.org for updates.
+
+> [!WARNING]
+>
+> **update** asks pypi.org about every package name in the directory, including
+> private ones, and treats a higher public version as an update. A public
+> project published under a private package name can then be downloaded into
+> the directory you serve. List every private package name in
+> `--ignorelist-file` (one name per line). The default ignorelist is empty,
+> and this command does not change that.
+
+Without further
 options **pypi-server update** will just print a list of commands which must
 be run in order to get the latest version of each package. Output
 looks like:
