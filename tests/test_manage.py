@@ -238,6 +238,17 @@ def test_update_all_packages(monkeypatch):
     )
 
 
+def test_update_all_packages_warns_about_public_lookup(monkeypatch, capsys):
+    monkeypatch.setattr(manage, "listdir", lambda path: [])
+    monkeypatch.setattr(manage, "update", Mock(return_value=None))
+
+    update_all_packages(roots=[Path("/opt/pypi")], ignorelist=None)
+
+    warning = capsys.readouterr().err
+    assert "pypi.org" in warning
+    assert "--ignorelist-file" in warning
+
+
 def test_update_all_packages_with_blacklist(monkeypatch):
     """Test calling update_all_packages()"""
     public_pkg_1 = PkgFile("Flask", "1.0")
