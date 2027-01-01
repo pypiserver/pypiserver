@@ -4,6 +4,17 @@ Changelog
 3.0.0 (tbd)
 -----------
 
+2.4.4rc01-01-2027 (__rc__)
+--------------------------
+
+- 8af16d9 feat: support PEP 592 yanked files (#745)
+- 62cc0ea feat: add --threads option to set the server thread count (#747)
+- fce23cf fix: deny login instead of 500 on a bad htpasswd hash (#746)
+- 7b79dbe chore: Bump docutils from 0.22.4 to 0.23.1 (#772)
+- 066bc8b chore(docs): restructure README contents (#757)
+- 934257e docs: document the remove_pkg action and other update actions (#744)
+- 70648db chore: replace unused `rt` (release tag) action with simple manual wrapper (#743)
+
 2.4.3 (2026-11-08)
 --------------------------
 
